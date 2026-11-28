@@ -1,6 +1,6 @@
 # Reviews
 
-**Last modified:** 2026-11-19
+**Last modified:** 2026-11-26
 
 ## Purpose
 Store for the weekly-review flywheel. Holds the dated review files that the
@@ -44,15 +44,8 @@ writes it lives in `workflows/weekly-review/` [[workflows/weekly-review/CONTEXT]
   are thin until enough history accumulates.
 
 ## Revision History
-- 2026-07-02 - Initial creation. Dedicated store for the weekly-review flywheel
-  (best-practices umbrella Bucket-1 child #3).
-- 2026-08-04 - Recorded the 2026-W32 review landing in the store. Contents is
-  unchanged, because it describes the naming convention rather than listing the
-  personal review files, but a file was added and the own-directory rule carries
-  no meaningfulness threshold. The four earlier reviews did not record their
-  arrival here; that gap is a symptom of the guard-coverage problem rather than a
-  precedent, since this directory is gitignored and no git-scoped guard can see
-  a missing entry.
+Earlier history archived to LOG.md on 2026-11-26.
+
 - 2026-08-12 - Recorded the 2026-W33 review landing in the store. Contents is
   unchanged for the same reason as the entry above, since it describes the naming
   convention rather than listing personal files, but the own-directory rule
@@ -100,3 +93,6 @@ writes it lives in `workflows/weekly-review/` [[workflows/weekly-review/CONTEXT]
   W45: the review waited until A5 was finished, so W46's window runs twelve days.
 - 2026-11-19 - Recorded the 2026-W47 review landing in the store. Contents remains
   a naming convention rather than a list of personal review files.
+- 2026-11-26 - Recorded the 2026-W48 review landing in the store. Contents remains
+  a naming convention rather than a list of personal review files. The two oldest
+  Revision History entries were archived to LOG.md to stay within the cap.
