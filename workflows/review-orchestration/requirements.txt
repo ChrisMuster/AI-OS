@@ -6,3 +6,5 @@
 # their interfaces between releases and the engine is tested against these.
 claude-agent-sdk==0.2.185
 openai-codex==0.170.0
+# The SDK above requires exactly this binary version; bump the two together.
+openai-codex-cli-bin==0.170.0

@@ -26,8 +26,8 @@ The setup script installs the root `requirements.txt`, which includes every work
 | weather | None — standard library only | — |
 | journal | None — standard library only | — |
 | web-research | See workflow requirements | Included by root `requirements.txt` |
-| biblio-tools | mcp >= 2, < 3 | Included by root `requirements.txt` |
-| check-for-updates | PyYAML (config) | Included by root `requirements.txt` |
+| biblio-tools | mcp >= 2, < 3; packaging >= 24 | Included by root `requirements.txt` |
+| check-for-updates | PyYAML (config), packaging (declared with biblio-tools) | Included by root `requirements.txt` |
 
 The Create Wiki dependency provides shared PDF extraction for every supported AI.
 

@@ -101,7 +101,12 @@ def check_landscape(config, research_fn=None, sources=5):
     string. research_fn is injectable for tests; production resolves the
     web-research skill lazily so an absent skill degrades to a status, not a crash.
     """
-    landscape = (config or {}).get("landscape", {}) or {}
+    import config_check  # noqa: E402
+    raw = config.get("landscape") if isinstance(config, dict) else None
+    problems = config_check.landscape_problems(raw)
+    if problems:
+        return [], "config unreadable: " + "; ".join(problems)
+    landscape = raw or {}
     if not landscape.get("enabled", False):
         return [], "disabled"
     watch = landscape.get("watch", []) or []

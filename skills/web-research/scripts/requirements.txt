@@ -12,3 +12,11 @@ truststore>=0.10
 tavily-python>=0.3.0
 # Added in Step 3:
 # (Brave uses plain requests — no extra package)
+# Held below their next major versions: python-dateutil 3+ parses ISO dates
+# strictly by digit count and soupsieve 3+ changed :has() and <template>/<iframe>
+# matching, either of which can silently degrade page dates or extracted text.
+# Both come in under the page readers (dateparser, htmldate, beautifulsoup4).
+# Lift a cap only after the web-research suite and a live query compared before
+# and after.
+python-dateutil<3
+soupsieve<3

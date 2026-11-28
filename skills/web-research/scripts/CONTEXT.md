@@ -1,6 +1,6 @@
 # Web Research — scripts/
 
-**Last modified:** 2026-09-23
+**Last modified:** 2026-11-26
 
 ## Purpose
 Python scripts that implement the web research skill. `research.py` is the main importable entry point; `compile.py` assembles raw results into a research package; the `sources/` subdirectory contains one adapter per data source.
@@ -35,3 +35,4 @@ N/A. This is a scripts container, not a workflow itself.
 - 2026-06-11 — Package installation moved to the canonical root setup command.
 - 2026-06-12 — Corrected context metadata after canonical runtime documentation maintenance.
 - 2026-09-23 - Removed `textstat` from `requirements.txt`. Nothing imported it; it was reserved for a readability check that was never built, and syllable counting would have needed the CMU Pronouncing Dictionary through an NLTK download that fails behind SSL interception.
+- 2026-11-26 - `requirements.txt` now caps `python-dateutil<3` and `soupsieve<3`, with a comment giving the reason (each next major version can silently degrade page dates or extracted text) and what lifting a cap needs. Both were already installed inside the caps, so nothing changes on an existing machine; the declarations let the update check report them as held.

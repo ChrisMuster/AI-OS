@@ -63,12 +63,19 @@ class TestReviewSdkCheck(unittest.TestCase):
             names = [r["check"] for r in verify.run_checks(ai, dry_run=True)]
             self.assertIn(verify.REVIEW_SDK_CHECK, names, ai)
 
+    # Pinned in the same file but not an SDK: the Codex SDK's own CLI binary, declared
+    # so the update check holds it with the SDK. It has no module for the probe to find.
+    NOT_SDKS = {"openai_codex_cli_bin"}
+
     def test_names_match_the_requirements_file(self):
-        """The import names stand for the two pinned distributions."""
+        """The import names stand for the pinned SDK distributions."""
         text = (verify.PROJECT_ROOT / verify.REVIEW_REQUIREMENTS).read_text(encoding="utf-8")
         pinned = sorted(line.split("==")[0].replace("-", "_") for line in text.splitlines()
                         if line and not line.startswith("#"))
-        self.assertEqual(pinned, sorted(verify.REVIEW_SDKS))
+        # Each set-aside name must really be in the file, so the list cannot go stale.
+        self.assertLessEqual(self.NOT_SDKS, set(pinned))
+        sdks = sorted(name for name in pinned if name not in self.NOT_SDKS)
+        self.assertEqual(sdks, sorted(verify.REVIEW_SDKS))
 
 
 def _plant(tmp):

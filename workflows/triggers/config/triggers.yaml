@@ -93,8 +93,8 @@ categories:
       - what is next
 
   - name: update-check
-    summary: Report whether the project's Python packages and AI CLI tools have newer versions available (read-only).
-    runs: python workflows/check-for-updates/scripts/run.py
+    summary: Report what the project depends on has a newer version or a problem (read-only). First ask the user to open Docker Desktop by hand and check its update menu, or to skip Docker this time, and pass the answer.
+    runs: python workflows/check-for-updates/scripts/run.py --docker-desktop "<the user's answer, or skipped>"
     phrases:
       - check for updates
       - run the update check

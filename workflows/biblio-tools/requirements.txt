@@ -1,2 +1,5 @@
 # biblio-tools MCP server
 mcp>=2,<3
+# Shared project runtime: check-for-updates compares versions and reads
+# requirements files with it, the same rules pip uses.
+packaging>=24

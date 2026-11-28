@@ -1,6 +1,6 @@
 # Triggers - Config
 
-**Last modified:** 2026-11-20
+**Last modified:** 2026-11-26
 
 ## Purpose
 Holds the trigger registry: the single source of truth mapping natural-language
@@ -41,3 +41,4 @@ N/A. This is a data directory.
   part 5).
 - 2026-08-04 - Corrected the audit category summary: it enumerated the full audit's hooks but omitted skill-hardening, which has run as a sixth hook since 2026-07-09. This summary is what `run.py --list` prints when the user asks for the trigger list, so the omission was a live description, not a comment. Found by sweeping every enumeration of the audit's hooks rather than only the files a review had named.
 - 2026-11-20 - Added the `cross-review` category (`do the review`, `cross-review this`, `get the other AI to review this`) and the `review-orchestration` category (the four run phrases, with the instruction to show them to the user before a run), and removed `do the review` from the weekly-review category, for review-orchestration A6 (plan 10.9). Fourteen categories.
+- 2026-11-26 - The `update-check` category's summary and command now match the widened check-for-updates workflow: its command carries the required `--docker-desktop` answer, and the summary says to ask the user to check Docker Desktop by hand first. Without the flag the command would now be refused.

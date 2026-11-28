@@ -7,37 +7,63 @@
 # not been run within this many months, Biblio offers to run it after greeting.
 staleness_months: 3
 
-# Python packages in the canonical .venv. Latest versions come from PyPI via pip.
+# Python packages in the canonical .venv, checked against PyPI's JSON API, and the
+# project's requirements*.txt declarations (pins, caps, missing, mismatch).
 python_deps:
   enabled: true
 
-# AI CLI tools. Each is checked only if its command is found on PATH; an absent
-# tool is reported as "not installed", never an error. "latest" sources: npm or
-# github (owner/name).
+# CLI tools. Each is run by the path found on PATH. required: true makes a tool
+# that is not on PATH a "missing" problem; an optional one (the default) reads
+# "not found on PATH". "latest" sources: npm (id) or github (id owner/name, with an
+# optional tag_regex whose first group is the version). upgrade overrides the
+# suggested command; absent_note is shown when an optional tool is not on PATH.
 cli_tools:
   - name: Claude Code
     command: claude
+    required: false
     version_flag: "--version"
     version_regex: '(\d+\.\d+\.\d+)'
+    absent_note: "the VS Code extension carries its own copy, which VS Code updates"
     latest:
       source: npm
       id: "@anthropic-ai/claude-code"
 
   - name: Codex CLI
     command: codex
+    required: true
     version_flag: "--version"
     version_regex: '(\d+\.\d+\.\d+)'
+    upgrade: "volta install @openai/codex@latest"
     latest:
       source: npm
       id: "@openai/codex"
 
-  - name: Gemini CLI / Antigravity
-    command: gemini
+  # Both regexes keep Git for Windows' ".windows.N" build, so a newer build of the
+  # same Git release is reported (checkers.classify_tool compares it).
+  - name: Git
+    command: git
+    required: true
+    version_flag: "--version"
+    version_regex: '(\d+\.\d+\.\d+(?:\.windows\.\d+)?)'
+    latest:
+      source: github
+      id: "git-for-windows/git"
+      tag_regex: 'v?(\d+\.\d+\.\d+(?:\.windows\.\d+)?)'
+
+  - name: gh
+    command: gh
+    required: false
     version_flag: "--version"
     version_regex: '(\d+\.\d+\.\d+)'
     latest:
-      source: npm
-      id: "@google/gemini-cli"
+      source: github
+      id: "cli/cli"
+
+# Docker images. The run never starts or stops Docker Desktop; see the workflow's
+# CONTEXT.md Steps for the hand-done Docker step and the --docker-desktop flag.
+docker:
+  base_image: "python:3.13-slim"
+  checks_repository: "bookdragon-checks"
 
 # AI tool landscape watch (Phase 2 - advisory, opt-in via --landscape). For each
 # watched product, the workflow runs a focused web-research query and scans the
