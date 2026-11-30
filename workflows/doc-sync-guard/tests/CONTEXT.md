@@ -1,6 +1,6 @@
 # Tests
 
-**Last modified:** 2026-11-02
+**Last modified:** 2026-11-29
 
 ## Purpose
 Unit and integration tests for the doc-sync guard. The pure helpers (CONTEXT.md parsing, LOG.md timestamp parsing, ownership resolution, and diff parsing) are exercised with fixtures; the end-to-end behaviour is exercised against real throwaway git repositories built in a temp directory, so scope collection, ownership, and the mtime-based LOG check run the way they do for real. The output-inventory tests run against the real repository, because the inventory describes this project and a fixture copy of it would only prove the fixture was self-consistent; the one exception builds a throwaway repo carrying the `.gitignore` with the stage's block stripped out, so "these paths were not ignored before" is measured rather than remembered.
@@ -26,15 +26,14 @@ Unit and integration tests for the doc-sync guard. The pure helpers (CONTEXT.md 
 - `workflows/doc-sync-guard/scripts/run.py` [[workflows/doc-sync-guard/scripts/CONTEXT]] and its `context_parse`, `logtime`, and `inventory` helpers - the modules under test.
 - `workflows/doc-sync-guard/config/output-inventory.yaml` [[workflows/doc-sync-guard/config/CONTEXT]] and the project `.gitignore` - the data the inventory tests assert against.
 - The `git` CLI - the integration tests build real repositories and the inventory assertions call `git check-ignore`; without git those tests cannot run.
-- Python 3.13+ standard library (`unittest`, `tempfile`, `subprocess`), plus PyYAML from the project `.venv` for the inventory tests.
+- Python 3.14+ standard library (`unittest`, `tempfile`, `subprocess`), plus PyYAML from the project `.venv` for the inventory tests.
 
 ## Known Issues
 - The integration tests shell out to `git` and create temp repositories, so they are slower than the pure-helper tests and require git on PATH.
 - The inventory assertions read the real repository, so they are a check on this project rather than on the loader alone. That is deliberate (the inventory's whole claim is about this repository), but it does mean a `.gitignore` edit can fail the guard's own suite, which is the intended signal rather than a flake.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-11-02.
-- 2026-07-07 - Codex review regression coverage (58 tests). Added ownership tests for `deleted_context_dirs` and `path_under_dir`, tightened the removed-child-directory integration test to assert no impossible deleted-child own-directory warning appears, and added a git-failure integration test proving an unrun scan is a doc-sync WARN rather than INFO.
+Earlier history archived to LOG.md on 2026-11-29.
 - 2026-08-02 - Output-inventory coverage (112 tests). Added `test_output_paths.py`: the eight future guard-output paths asserted not ignored before the `.gitignore` block and ignored after it, all 74 rows asserted against the real repository, the seven key-set refusals plus the value-set and version refusals each on their own, fail-closed loading, the loader's answers including the documented-child case a prefix matcher fails, the personal-container predicate with the `journal/entries/2026-01.md` and `wikis/topic-name/CONTEXT.md` must-fail fixtures, and a subprocess check that `run.py` imports and degrades under a blocked PyYAML. `run_tests.py` now bootstraps into the project `.venv` for the loader's YAML dependency.
 - 2026-08-03 - Severity-split coverage (120 tests). The four inventory-probe tests now assert the finding's severity rather than only its message, because DEGRADED-not-WARN is the whole point of the fix; the degraded-run test additionally asserts that real drift found during the same run is still a WARN, so the split is per finding rather than a mode the run enters. Two new classes: `TestStrictGatesOnDriftOnly` over `strict_failed` (empty, degrade-only, info-only, drift, and drift alongside a degrade, so a degrade neither trips the gate nor masks real drift), and `TestReportRendersDegraded` (a degrade-only report still prints the no-drift line, carries its own section and count, and does not print a WARN section).
 - 2026-08-04 - Import-boundary coverage (121 tests). The probe now degrades only on a missing PyYAML, so `test_degraded_when_the_loader_cannot_be_imported` was replaced by two tests that separate the cases it used to conflate: `test_degraded_when_pyyaml_is_missing` reproduces a real PyYAML-free interpreter (drop `inventory` from the module cache, then block `yaml`) and asserts both the DEGRADED severity and that the message names yaml, and `test_unexpected_import_failure_propagates` asserts a loader that cannot be imported for any other reason raises rather than degrading. The old test simulated the wrong failure - it broke the `inventory` import itself, which is the case that must now propagate.
@@ -48,3 +47,4 @@ Earlier history archived to LOG.md on 2026-11-02.
 - 2026-10-07 - Added test_root_override.py (4 tests) for the project-root override (orchestrator isolation S3). Planted one change at a time in the script, the override ignored and AGENTS.md not required each fail a test. The oldest Revision History entry was archived to LOG.md.
 - 2026-10-29 - Added `CleanCopyLogTest` (4 tests, 148 to 152) for the clean-copy rule (review orchestration's A3 proof-run follow-ups): a missing LOG.md under `BOOK_DRAGON_CLEAN_COPY=1` is one INFO and passes `--strict`; every other value still warns; a LOG.md that exists but is behind, and a CONTEXT.md not updated, still warn under the marker. With the rule switched off in the script, the positive control fails and the other three pass. Contents updated. The oldest Revision History entry was archived to LOG.md.
 - 2026-11-02 - `test_missing_log_warns` clears the clean-copy marker, so the suite also passes inside the check container, which sets it for every test; found by the A4 proof run. Still 152 tests.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change. The oldest Revision History entry was archived to LOG.md.

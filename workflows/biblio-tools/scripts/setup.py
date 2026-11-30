@@ -15,7 +15,7 @@ ROOT_REQUIREMENTS = PROJECT_ROOT / "requirements.txt"
 
 # The project's Python floor. verify.py (PYTHON_FLOOR) and web-research's
 # run.py state the same floor; the three move together.
-PYTHON_FLOOR = (3, 13)
+PYTHON_FLOOR = (3, 14)
 FLOOR_STR = f"{PYTHON_FLOOR[0]}.{PYTHON_FLOOR[1]}"
 
 PACKAGE_IMPORTS = {

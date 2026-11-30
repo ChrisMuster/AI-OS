@@ -62,7 +62,7 @@ cli_tools:
 # Docker images. The run never starts or stops Docker Desktop; see the workflow's
 # CONTEXT.md Steps for the hand-done Docker step and the --docker-desktop flag.
 docker:
-  base_image: "python:3.13-slim"
+  base_image: "python:3.14-slim"
   checks_repository: "bookdragon-checks"
 
 # AI tool landscape watch (Phase 2 - advisory, opt-in via --landscape). For each

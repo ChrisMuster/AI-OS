@@ -6,7 +6,7 @@ Book Dragon is AI-agnostic — it works with any AI that reads `AGENTS.md`. See 
 
 ## System requirements
 
-**Python 3.13 or later** is the only current system-level requirement. Install it from [python.org](https://python.org), or ask an AI assistant to walk you through installation for your operating system.
+**Python 3.14 or later** is the only current system-level requirement. Install it from [python.org](https://python.org), or ask an AI assistant to walk you through installation for your operating system.
 
 ## Python packages by workflow
 

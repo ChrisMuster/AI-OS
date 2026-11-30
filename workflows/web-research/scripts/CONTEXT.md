@@ -1,6 +1,6 @@
 # Web Research Workflow — scripts/
 
-**Last modified:** 2026-09-23
+**Last modified:** 2026-11-29
 
 ## Purpose
 CLI entry point for the web-research workflow. `run.py` is the only script here — it parses command-line flags, calls the shared skill, saves the research package, and prints the report brief for Biblio.
@@ -36,3 +36,4 @@ N/A. This is a scripts container, not a workflow itself.
 - 2026-09-23 - `run.py --check` now requires Python 3.13 rather than 3.9, following the project floor.
 - 2026-09-23 - Removed the `--readability-check` stub from `run.py` (the argument and the `readability_check` keyword passed to `research()`, which only copied it into package metadata) and dropped `textstat` from the `--check` required-packages list. No readability scoring was ever implemented.
 - 2026-09-23 - `run.py`'s `main()` now reconfigures stdout to UTF-8 as its first statement (guarded by `hasattr`), as the project encoding rule requires of any script printing a report. This also covers the progress lines printed by the shared skill `skills/web-research/scripts/research.py` [[skills/web-research/scripts/CONTEXT]], which is a library with no entry point of its own, so non-ASCII source names and error text no longer depend on the Windows console code page. Part of the report-scripts stdout sweep.
+- 2026-11-29 - `run.py --check` now requires Python 3.14 rather than 3.13, following the project floor (the Python 3.14 move).

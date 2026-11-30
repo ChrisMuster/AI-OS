@@ -1,6 +1,6 @@
 # Review Orchestration
 
-**Last modified:** 2026-11-26
+**Last modified:** 2026-11-29
 
 ## Purpose
 Replaces the manual relay between two AIs with a run the user starts from Book Dragon: both AIs plan a task independently from one brief, the plans are merged, then one AI builds while the other reviews, in rounds that repeat automatically until a stop reason is reached. The orchestrator is a script that hands out every task and moves results between the AIs; the user assigns every role and keeps every git decision.
@@ -65,9 +65,9 @@ Conversation cross-review (A6), through the starter's `--review` form, when the 
 
 ## Dependencies
 - Docker Desktop for an A6 round's offline probe container, plus the two existing reviewer SDKs. A dry run does not start a container or run the brief's Checks files, including on Windows.
-- Python 3.13+ standard library for the brief checker, the run record and the settings reader.
+- Python 3.14+ standard library for the brief checker, the run record and the settings reader.
 - `claude-agent-sdk` and `openai-codex`, pinned in `requirements.txt`, for the usage readings and every later part of the engine. `limits.py` imports them only inside the functions that need them.
-- Docker Desktop with the Linux engine, for every run since stage S6b: the check image is built from `python:3.13-slim`, its packages installed offline from a wheel store the host fills from PyPI's release records (only a build needs the network: every pinned release's record each time, and the files the store lacks; decision 41), and the checks after every builder turn run in it. A run's approval (since A3 chunk 3; its start only asks Docker's status) starts Docker Desktop when it is not already running, and the run's end stops it again.
+- Docker Desktop with the Linux engine, for every run since stage S6b: the check image is built from `python:3.14-slim`, its packages installed offline from a wheel store the host fills from PyPI's release records (only a build needs the network: every pinned release's record each time, and the files the store lacks; decision 41), and the checks after every builder turn run in it. A run's approval (since A3 chunk 3; its start only asks Docker's status) starts Docker Desktop when it is not already running, and the run's end stops it again.
 - `AGENTS.md` [[AGENTS]] - the Workflow scripts convention (`run.py` entry point), the Script safety rule (`--dry-run`), and the encoding rules the scripts follow; its Verification discipline rule holds the announce-then-go rule that says when the cross-review mode runs.
 - `workflows/triggers/config/triggers.yaml` [[workflows/triggers/config/CONTEXT]] - the `review-orchestration` and `cross-review` entries map the plain-language phrases to the starter's commands. Renaming a starter mode means changing them too.
 - `memory/review_process.md` (gitignored) - the shared review process, which describes the cross-review mode's captures, diff surface and build gate. A change to how a round captures, diffs or gates means changing it too.
@@ -98,8 +98,7 @@ Conversation cross-review (A6), through the starter's `--review` form, when the 
 - The measurement harness (A5) has run once, on 2026-11-14 (`runs/measure-20261114-033507-b149/`, see Purpose), through its starter forms, with its planted patches as validated by hand (`measurement/CONTEXT.md`). Its `.codex/rules/` entry has not been used from a live Codex session.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-11-26.
-- 2026-11-11 - By hand, the usage changes' parts (e2a) and (e2b), in `scripts/` and `tests/`: a Codex builder's build and fix steps are watched while the turn runs and interrupted at the ceiling or on the credit and permission rules, judged by the same rules as the check before a step. Steps 7 updated. The Codex estimate (part (e3)) is not built yet. The oldest Revision History entry was archived to LOG.md.
+Earlier history archived to LOG.md on 2026-11-29.
 - 2026-11-12 - By hand, the usage changes' part (e3), in `scripts/` and `tests/`: the size estimate covers a Codex builder, its window use from earlier Codex runs only and no turn part, with the fit from the run's latest five-hour Codex reading. Steps 6 updated. Part (e) of the usage changes is complete. The oldest Revision History entry was archived to LOG.md.
 - 2026-11-14 - A5 closed: the first measurement ran (`runs/measure-20261114-033507-b149/`, 24 sessions, four manual resumes past an intermittent git object-write refusal now on the backlog) and was scored from the judges' proposals at the user's decision. The default reviewers are kept. Measuring an alternative model (Astra, or a stronger Claude model) waits until the user upgrades his subscriptions, at his decision. Purpose's A5 sentence updated. The oldest Revision History entry was archived to LOG.md.
 - 2026-11-17 - A6 conversation cross-review mode added under scripts, prompts and tests. Purpose, Contents, Outputs, Steps, Dependencies and Known Issues updated; oldest history archived to LOG.md.
@@ -113,3 +112,4 @@ Earlier history archived to LOG.md on 2026-11-26.
 - 2026-11-22 - The information intent check (plan 10.6), in `scripts/` and `tests/`, at the user's option B: at a `reopened` or `max-rounds` end the final intent check runs as information (`intent-info`), never changing the stop reason, and every report of a run that ended without the final check opens with "Not checked for intent". Purpose and Steps 7 updated. The builder's-reply decision (D5) follows as its own change. The oldest Revision History entry was archived to LOG.md.
 - 2026-11-23 - The builder's-reply decision (plan 10.6, D5), at the user's option A, in `scripts/`, `prompts/` and `tests/`: both final-diff checks are given the builder's last reply as a labelled section, used only for a line about what that reply says, and the information check's prompt no longer tells the checker the review was clean and its result decides the end. Purpose updated. The oldest Revision History entry was archived to LOG.md.
 - 2026-11-26 - `requirements.txt` declares `openai-codex-cli-bin==0.170.0` below the Codex SDK pin it must match (from the check-for-updates item), so the update check reports the binary as held rather than as an update the SDK cannot take. Already installed at that version. The checks image's tag hashes every requirements file, so the next review round builds a new `bookdragon-checks` image. Contents updated; the oldest Revision History entry was archived to LOG.md.
+- 2026-11-29 - The Python 3.14 move: the checks image's base is `python:3.14-slim` (`scripts/container.py` `BASE_IMAGE`), so the next review round builds a new image, and `tests/test_container.py` follows. Dependencies updated. The oldest Revision History entry was archived to LOG.md.

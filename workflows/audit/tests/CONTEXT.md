@@ -1,6 +1,6 @@
 # Tests
 
-**Last modified:** 2026-10-07
+**Last modified:** 2026-11-29
 
 ## Purpose
 Standalone unit tests for the audit workflow's close-out hooks and structural helpers. Verifies that the pure `graph_findings`, `encoding_findings`, `personal_findings`, `ai_style_findings`, `doc_sync_findings`, and `skill_hardening_findings` merge helpers keep actionable severities and label findings correctly; that `run_graph_validation`, `run_encoding_check`, `run_personal_data_check`, `run_ai_style_check`, `run_doc_sync_check`, and `run_skill_hardening_check` degrade gracefully (never raising, returning a first-class DEGRADED finding that carries a remediation) when their CLI is missing, crashes, or returns unparseable output; that doc-sync scan-skipped WARN findings are surfaced rather than treated as clean; that the `degraded()` helper and `format_report` count and surface DEGRADED distinctly from a pass; that immediate subdirectory filtering suppresses gitignored child directories; and that the breadth-first `collect_dirs` walk preserves its pruning semantics (skip/hidden/gitignore/no-recurse) and the non-Git fast path.
@@ -33,15 +33,14 @@ None for the hook and helper tests: they build their own payloads and patch subp
 
 ## Dependencies
 - `workflows/audit/scripts/run.py` [[workflows/audit/scripts/CONTEXT]] - The module under test (`graph_findings`/`run_graph_validation`, `encoding_findings`/`run_encoding_check`, `personal_findings`/`run_personal_data_check`, `ai_style_findings`/`run_ai_style_check`, `doc_sync_findings`/`run_doc_sync_check`, `skill_hardening_findings`/`run_skill_hardening_check`, `get_immediate_subdirs`, and `collect_dirs`/`_is_git_worktree`/`_git_check_ignored_batch`).
-- Python 3.13+ standard library only (unittest, unittest.mock, pathlib).
+- Python 3.14+ standard library only (unittest, unittest.mock, pathlib).
 
 ## Known Issues
 - The tests patch the `subprocess.run` boundary rather than spawning the real knowledge-graph validator, so the live `validate --json` contract is covered by the close-out audit run, not here. This keeps the suite fast and hermetic.
 - `test_audit_revision_order.py`'s repository-wide assertion is the one test that reads the project rather than a fixture, so it fails when any `CONTEXT.md` gains an out-of-order entry. That is the intended signal (the same shape as the doc-sync guard's inventory assertions), not a flake, and it means the suite result depends on the working tree. Its scope is the audit's own governed directory set (`run.collect_dirs()`), so hidden tool directories and gitignored personal content (wikis, saved conversations) are excluded: policing files the audit never checks would let purely local content fail the audit's suite. `test_scope_never_reaches_outside_the_audit_walker` pins that boundary.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-10-07.
-- 2026-07-04 - Added test_audit_degraded.py for the new DEGRADED status; updated the four hook tests to assert a DEGRADED finding (was INFO) on the missing-CLI / unparseable / exception paths.
+Earlier history archived to LOG.md on 2026-11-29.
 - 2026-07-06 - Added test_audit_doc_sync_hook.py covering the doc-sync-guard merge helper (`doc_sync_findings`, WARN-only) and the graceful-skip paths of `run_doc_sync_check`.
 - 2026-07-07 - Updated doc-sync hook coverage for the guard's scan-skipped contract: a git-discovery skip now arrives as a WARN payload and is mapped into the audit report rather than being dropped as INFO.
 - 2026-07-09 - Added test_audit_skill_hardening_hook.py (9 tests) covering the skill-hardening-guard merge helper (`skill_hardening_findings`, WARN-only) and the graceful-skip paths of `run_skill_hardening_check`. Umbrella Bucket-1 child #6.
@@ -55,3 +54,4 @@ Earlier history archived to LOG.md on 2026-10-07.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-10-07 - Added test_audit_read_only.py (10 tests, 12 after code review R5-1, which found nothing checked that the five advisory checks still run in read-only mode) for the audit's read-only mode (orchestrator isolation S2). Five single-change defects planted in memory (the `--no-log` argument never added, `run_audit` dropping `read_only`, `main` logging anyway, `--save` not refused, `main` not passing `read_only` on) each fail a test.
 - 2026-10-07 - Added test_root_and_clean_copy.py (12 tests) for the project-root override and clean-copy mode (orchestrator isolation S3). Planted one change at a time in the script, the override ignored, AGENTS.md not required, an empty value accepted, the marker read loosely, a missing LOG.md always a FAIL, and the personal-data or doc-sync hook run in the clean copy each fail a test. The oldest Revision History entry was archived to LOG.md. The live check in the offline container then showed `test_audit_read_only.py`'s check counts held only where the marker was absent, so its `RunAuditReadOnlyTests` now clears the marker itself. Then `CleanCopyContextTests` (4 tests, 16 in all) for decision 22, a missing CONTEXT.md git ignores; with the marker not required, the ignore rules not asked, and a git error read as ignored, a test fails each time. Then, from the code review R8-1 sweep, the unset-root test also passes a made-up script location, so a root taken from the working folder fails it.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change. The oldest Revision History entry was archived to LOG.md.

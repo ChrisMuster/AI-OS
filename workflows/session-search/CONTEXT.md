@@ -1,6 +1,6 @@
 # Session Search
 
-**Last modified:** 2026-10-05
+**Last modified:** 2026-11-29
 
 ## Purpose
 Indexes all Book Dragon conversation transcripts into a local SQLite FTS5 full-text search database and provides a skill for Biblio to search session history on demand. Fills the recall gap that memory files and LOG.md cannot cover: the raw conversational archive of every session, searchable by keyword, date, or source.
@@ -49,7 +49,7 @@ Indexes all Book Dragon conversation transcripts into a local SQLite FTS5 full-t
 - `scheduled-tasks` MCP - Claude-only hourly scheduled task runs `index.py` while the Claude desktop app is open.
 - `scripts/scheduler.py` - Python background scheduler for non-Claude AIs. Started at session startup (AGENTS.md step 6e), PID-guarded, auto-terminates after 4 hours of inactivity. Primary archive-and-index mechanism for AIs without hooks (GitHub Copilot, OpenCode, Aider).
 - `CLAUDE.md` [[CLAUDE]] - Claude-specific session maintenance checks for and creates the hourly `index.py` scheduled task on any machine where it is missing. First-run step 6 also creates it on a fresh clone.
-- Python 3.13+ with standard library only (sqlite3 with FTS5 is included in CPython builds on Windows).
+- Python 3.14+ with standard library only (sqlite3 with FTS5 is included in CPython builds on Windows).
 - `templates/` [[templates/CONTEXT]] — Standard CONTEXT.md and LOG.md templates used during scaffolding.
 
 ## Known Issues
@@ -72,3 +72,4 @@ Earlier history archived to LOG.md on 2026-06-30.
 - 2026-08-12 - Known Issues gained the scheduler's idle-timeout behaviour, at the user's request and prompted by observing it live during the entry above: the four-hour auto-terminate can fire mid-session during a long break, so an open, actively used session can have no scheduler running behind it. Recorded rather than changed, because the behaviour is deliberate and correct; what makes it worth writing down is that the resulting failure is silent and the natural assumption runs the other way.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13; the scripts, adapters and tests CONTEXT files follow. No behaviour change.
 - 2026-10-05 - `index.py --codex-stop-hook`, which the Codex Stop hook now runs, answers Codex with the JSON it expects (Codex had reported the hook as failed in every session); `tests/test_codex_stop_hook.py` covers it. Dependencies and the tests entry updated.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14; the scripts, adapters and tests CONTEXT files follow. No behaviour change.

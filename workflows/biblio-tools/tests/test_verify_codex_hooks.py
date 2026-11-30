@@ -228,12 +228,15 @@ class TestCheckOutcomes(unittest.TestCase):
         # R1-2 through the runner: an old Python without tomllib must still get
         # a full report carrying the floor FAIL. Antigravity CLI is used because
         # it has no MCP handshake to wait on.
-        old = verify.floor_result("Python 3.13+", (3, 10, 0))
+        # The label is derived from the floor, so the next floor move does not
+        # have to find and edit a literal here.
+        label = f"Python {verify.PYTHON_FLOOR[0]}.{verify.PYTHON_FLOOR[1]}+"
+        old = verify.floor_result(label, (3, 10, 0))
         with mock.patch.dict(sys.modules, {"tomllib": None}), \
                 mock.patch.object(verify, "check_python_version", return_value=old):
             results = verify.run_checks("Antigravity CLI")
         by_name = {row["check"]: row for row in results}
-        self.assertEqual(by_name["Python 3.13+"]["status"], "FAIL")
+        self.assertEqual(by_name[label]["status"], "FAIL")
         self.assertEqual(by_name[verify.CODEX_HOOK_CHECK]["status"], "WARN")
 
     def test_runs_for_an_ai_that_is_not_codex(self):

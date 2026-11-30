@@ -12,6 +12,10 @@ import checkers
 import registries
 
 CATEGORY = "Docker"
+# Used when sources.yaml names no base image. It is the same fact as
+# sources.yaml's docker.base_image and review-orchestration's
+# container.BASE_IMAGE; tests/test_docker.py fails if the three disagree.
+DEFAULT_BASE_IMAGE = "python:3.14-slim"
 _HUB_TAG = "https://hub.docker.com/v2/repositories/library/{repo}/tags/{tag}"
 _DESKTOP_RE = re.compile(r"Docker Desktop (\d+\.\d+\.\d+)")
 _NO_SUCH_IMAGE = "No such image"
@@ -134,7 +138,7 @@ def check_docker(answer, config=None, run=checkers.run_command, get=None,
     else:
         rows = [_row("Docker Desktop", match.group(1) if match else None, None,
                      "checked by hand", hand_note)]
-    rows.append(_base_image(config.get("base_image", "python:3.13-slim"), docker, run, get))
+    rows.append(_base_image(config.get("base_image", DEFAULT_BASE_IMAGE), docker, run, get))
     rows.extend(_checks_images(config.get("checks_repository", "bookdragon-checks"),
                                docker, run))
     failed = [r for r in rows if r["change"] == "lookup failed"]

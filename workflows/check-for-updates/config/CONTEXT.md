@@ -1,6 +1,6 @@
 # Check For Updates - Config
 
-**Last modified:** 2026-11-28
+**Last modified:** 2026-11-29
 
 ## Purpose
 Holds the single source of truth for what the workflow inspects. Adding a CLI tool or a landscape-watch product is a config entry here, not new code.
@@ -19,12 +19,12 @@ N/A. Configuration directory, not a workflow.
 
 ## Dependencies
 - `workflows/check-for-updates/scripts/` [[workflows/check-for-updates/scripts/CONTEXT]] - reads this file at runtime via PyYAML, after `config_check.py` has checked its shape against the keys and types it lists.
-- The Docker image names must match what `workflows/review-orchestration/` [[workflows/review-orchestration/CONTEXT]] builds and pulls (`python:3.13-slim`, `bookdragon-checks`).
+- The Docker image names must match what `workflows/review-orchestration/` [[workflows/review-orchestration/CONTEXT]] builds and pulls (`python:3.14-slim`, `bookdragon-checks`).
 
 ## Known Issues
 - npm package ids, GitHub repositories and command names can drift as vendors rename or restructure their tools; this file must be updated by hand when that happens.
 - Git's `version_regex` and `tag_regex` both keep Git for Windows' `.windows.N` build, which `checkers.classify_tool` compares; a regex that drops it again would hide a newer build of the same Git release.
-- The Docker image names are copied here rather than read from review-orchestration's code, so a change of base image there needs the same change here.
+- The Docker image names are copied here rather than read from review-orchestration's code, so a change of base image there needs the same change here. Since 2026-11-29 `tests/test_docker.py` [[workflows/check-for-updates/tests/CONTEXT]] fails when the base image here differs from review-orchestration's `container.BASE_IMAGE`, so a missed change is caught rather than drifting.
 - Every key here must be one `scripts/config_check.py` knows, with the type it expects; a misspelt or new key is reported as unknown and fails the run. An empty file fails the run too, as does a YAML syntax mistake, bytes that are not UTF-8, or a key given twice in the same table (YAML would otherwise keep only the last, so a second `cli_tools:` block would silently replace the first). So does a key written with no value: to use a default, remove the line, and to check no CLI tools, write `cli_tools: []`. The `landscape` block is the exception: the version run ignores it, and a mistake there shows only as the landscape status under `--landscape`. Adding a new setting therefore means adding it to that file's schema in the same change. A tool needs `name`, `command` and `latest` (with `source` npm or github, and `id`).
 
 ## Revision History
@@ -35,3 +35,4 @@ N/A. Configuration directory, not a workflow.
 - 2026-11-27 - The file is now shape-checked by `scripts/config_check.py` before any check runs; Dependencies and Known Issues note that a new key must be added to its schema. The file itself is unchanged and passes clean.
 - 2026-11-27 - From Codex code review round R17: Known Issues notes that an empty file fails the run and that a mistake in the `landscape` block affects only the landscape status. The file itself is unchanged.
 - 2026-11-28 - From Codex code review round R18: Known Issues notes that a YAML syntax mistake, non-UTF-8 bytes or a repeated key fail the run. The file itself is unchanged and loads clean through the stricter loader. Then from round R21: Known Issues notes that a key written with no value fails the run; the file has none.
+- 2026-11-29 - The Python 3.14 move: `docker.base_image` is `python:3.14-slim`, matching review-orchestration's new base image. Known Issues notes the test that now ties the two together.

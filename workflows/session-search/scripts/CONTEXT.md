@@ -1,6 +1,6 @@
 # Session Search — Scripts
 
-**Last modified:** 2026-10-05
+**Last modified:** 2026-11-29
 
 ## Purpose
 Python scripts that implement the session-search workflow: archiving conversation transcripts, building the SQLite FTS5 search index, querying it, scaffolding adapters for new AI sources, and running the background archive scheduler.
@@ -36,7 +36,7 @@ Python scripts that implement the session-search workflow: archiving conversatio
 N/A. Scripts are invoked individually; see each script's module docstring for usage.
 
 ## Dependencies
-- Python 3.13+ standard library (json, sqlite3, pathlib, socket, argparse, subprocess)
+- Python 3.14+ standard library (json, sqlite3, pathlib, socket, argparse, subprocess)
 - `scripts/adapters/` - archive.py delegates AI-specific parsing to adapter modules
 - `.claude/settings.json` - hooks defined there invoke archive.py at session events
 
@@ -61,3 +61,4 @@ N/A. Scripts are invoked individually; see each script's module docstring for us
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-09-23 - `archive.py`, `index.py`, `discover.py` and `scheduler.py` now reconfigure stdout to UTF-8 as the first statement of `main()` (guarded by `hasattr`), as the project encoding rule requires of any script printing a report; `discover.py` gained `import sys` for it. Before this, a Windows pipe received cp1252: scheduler.py and the MCP server both decode index.py's output as UTF-8, and an adapter warning naming a non-ASCII file could raise `UnicodeEncodeError`. In `archive.py --hook` the JSON answer to the harness is ASCII, so its bytes are unchanged. Part of the report-scripts stdout sweep.
 - 2026-10-05 - `index.py --codex-stop-hook`: the Codex Stop hook's mode, with progress text on stderr and `{}` on stdout; archive.py's output follows the current stdout, so the redirect covers it too, while ordinary runs are unchanged. Codex had reported the Stop hook as failed in every session. From Codex's review: `run_index` returns archive.py's exit code and warns when it fails, and the Codex mode then exits 1 instead of reporting success.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

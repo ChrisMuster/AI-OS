@@ -320,7 +320,7 @@ class TestNewlineCheck(unittest.TestCase):
         for src in (
             # The negative control for the .write_text shape: the newline
             # argument is passed, so the guard must stay silent. Path.write_text
-            # accepts newline from Python 3.10, inside the project's 3.13 floor,
+            # accepts newline from Python 3.10, inside the project's 3.14 floor,
             # so this spelling is also an acceptable one to write.
             'Path("x.md").write_text("a", encoding="utf-8", newline="\\n")\n',
             'open(path, "w", encoding="utf-8", newline="\\n")\n',
@@ -1447,6 +1447,23 @@ class TestHiddenDirWalk(unittest.TestCase):
         self.assertNotIn(".venv/pyvenv.cfg", found)
         self.assertNotIn(".vscode/settings.json", found)
         self.assertNotIn("raw/scraped.md", found)
+
+    def test_side_environments_are_skipped_by_exact_name(self):
+        """The Python 3.14 move keeps `.venv-313` (rollback) and `.venv-314`
+        (test environment) beside `.venv`. Their third-party files are not
+        project text: a non-UTF-8 file in one made the real scan FAIL."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in (".venv-313", ".venv-314", ".venv-315"):
+                (root / name).mkdir()
+                (root / name / "README.txt").write_bytes(b"caf\xe9\n")
+            found = {p.relative_to(root).as_posix() for p in run.iter_text_files(root)}
+
+        self.assertNotIn(".venv-313/README.txt", found)
+        self.assertNotIn(".venv-314/README.txt", found)
+        # Control: the skip is by exact name, as `.gitignore` names them, so a
+        # folder that merely starts with `.venv` is still scanned.
+        self.assertIn(".venv-315/README.txt", found)
 
 
 class TestSourceIsPureAscii(unittest.TestCase):

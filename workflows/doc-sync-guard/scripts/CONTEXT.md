@@ -1,6 +1,6 @@
 # Scripts
 
-**Last modified:** 2026-10-29
+**Last modified:** 2026-11-29
 
 ## Purpose
 Holds the doc-sync guard's entry point, its pure unit-tested helpers, and the loader for the classified output inventory. `run.py` collects the change set from git, resolves each changed file to the directory that owns its `CONTEXT.md`, then checks that each in-scope directory's CONTEXT.md and LOG.md were updated for the change. The two parsing helpers are pure (no filesystem or git access) so the fiddly parsing is tested with fixtures. `inventory.py` is the one reader of `config/output-inventory.yaml`, so the same path cannot be answered two different ways in two workflows. The check is read-only by design and uses only the standard library plus the git CLI; the loader is the sole component needing a third-party package, and it is imported lazily so the guard still runs without it.
@@ -31,7 +31,7 @@ Holds the doc-sync guard's entry point, its pure unit-tested helpers, and the lo
 - `inventory.py` - imported lazily by `run.py`, never at module level, so the entry point stays importable on an interpreter with no PyYAML.
 - `workflows/doc-sync-guard/config/` [[workflows/doc-sync-guard/config/CONTEXT]] - The inventory the loader reads. A change to the config's shape is a change to this module's contract.
 - `AGENTS.md` [[AGENTS]] (root) - The CONTEXT.md schema and LOG.md rules the checks are derived from.
-- The `git` CLI for change discovery; the Python 3.13+ standard library; and PyYAML, from the project `.venv`, for `inventory.py` alone.
+- The `git` CLI for change discovery; the Python 3.14+ standard library; and PyYAML, from the project `.venv`, for `inventory.py` alone.
 
 ## Known Issues
 - `inventory.py` implements the subset of `.gitignore` matching the inventory needs: root anchoring, `**` crossing separators while `*` and `?` do not, character classes, and a trailing slash covering a directory's descendants. It deliberately does not extend an ordinary match to a matched directory's descendants, because that is what would let a documented child inherit its container's exemption. A future row needing fuller semantics would need the matcher extended rather than the row reworded.
@@ -56,3 +56,4 @@ Earlier history archived to LOG.md on 2026-10-29.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-10-07 - Project-root override (orchestrator isolation S3): `run.py` gained `project_root()`, reading `BOOK_DRAGON_ROOT` (a bad value exits 2). The inventory loader is unchanged, still reading its config from beside the script. Inputs updated; tested in `tests/test_root_override.py`.
 - 2026-10-29 - Review orchestration's A3 proof-run follow-ups: `run.py` gained `clean_copy()` (`BOOK_DRAGON_CLEAN_COPY`, only `1` counting, as in the audit and the link check), and `_check_log` reports a missing LOG.md as INFO "LOG.md is not in the clean copy; checked on the host" under it, so a builder running the guard in the orchestrator's clean copy no longer sees a WARN for every changed folder. A LOG.md that exists, and the CONTEXT.md clauses, are judged as before. Contents and Inputs updated. The two oldest Revision History entries were archived to LOG.md.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

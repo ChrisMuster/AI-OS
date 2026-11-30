@@ -8,6 +8,8 @@ __pycache__/
 dist/
 build/
 .venv/
+.venv-313/
+.venv-314/
 venv/
 
 # Log files — may contain research topics or personal data; local only

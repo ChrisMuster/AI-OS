@@ -73,6 +73,7 @@ and a name read from a file.
 """
 import ast
 import re
+import textwrap
 
 from core import (
     Decision, effective_argv, format_block, heredoc_bodies, nested_commands,
@@ -480,13 +481,28 @@ def _hidden_documents(code):
     are written out in full; the question is whether the document's name is
     visible to a reader of the text, not whether every character is.
 
+    **Indented code is read as Python 3.14 runs it.** From 3.14, `python -c`
+    strips the indentation every line shares before compiling (3.13 refused
+    such code with `IndentationError`), so `python -c "    open('notes\\x2emd',
+    'w')"` writes the document. Code that fails to parse as written is
+    therefore tried again dedented, and the dedented text is what the names are
+    compared with, so source positions line up. A heredoc body is not dedented
+    by Python; reading one that way only refuses code that would not run.
+
     Returns None when *code* is not something the parser accepts, so the caller
     keeps the rule's other checks as they were, and a list otherwise.
     """
     try:
         tree = ast.parse(code)
     except Exception:  # noqa: BLE001 - any failure means "not readable as Python"
-        return None
+        dedented = textwrap.dedent(code)
+        if dedented == code:
+            return None
+        try:
+            tree = ast.parse(dedented)
+        except Exception:  # noqa: BLE001 - as above
+            return None
+        code = dedented
     source = _SourceText(code)
     hidden = []
     for node in ast.walk(tree):

@@ -1,6 +1,6 @@
 # Knowledge Graph — Scripts
 
-**Last modified:** 2026-10-07
+**Last modified:** 2026-11-29
 
 ## Purpose
 Holds the Python implementation of the knowledge-graph indexer: the tolerant CONTEXT.md parser, the node/edge graph model with atomic serialisation plus adjacency and traversal, the gitignore-aware builder that resolves relationships into edges, the opt-in content layers (memory, wiki, journal, and conversation) with their shared parsing helpers, the validation checks, the shared report formatter, shared constants and path helpers, and the run.py command-line entry point.
@@ -37,7 +37,7 @@ None directly. The scripts read the project structure relative to the project ro
 
 ## Dependencies
 - `AGENTS.md` [[AGENTS]] (root) — Defines the CONTEXT.md schema the parser targets.
-- Python 3.13+ standard library only (re, json, os, subprocess, pathlib, dataclasses, collections, difflib).
+- Python 3.14+ standard library only (re, json, os, subprocess, pathlib, dataclasses, collections, difflib).
 - `workflows/session-search/scripts/search.py` [[workflows/session-search/scripts/CONTEXT]] — Runtime dependency of the `sessions` command only, invoked as a subprocess (`search.py --json`), never imported. If it is missing or fails, `sessions` degrades to an empty result set; no other command depends on it.
 - `git` (optional) — for gitignore-aware pruning in builder.collect_dirs and for the broken-reference gitignore classification in validate; falls back gracefully when absent (refs then classify as genuine).
 
@@ -65,3 +65,4 @@ Earlier history archived to LOG.md on 2026-06-24.
 - 2026-08-04 - Line endings pinned on both text writes in `run.py` (the LOG.md append and the `--save` report), which now pass `newline="\n"` explicitly. Part of the project-wide pass closing this defect class at all 48 write sites.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-10-07 - `run.py validate` gained `--no-log`: with it, no LOG.md entry is written, on success or failure; the validation, its output and its exit code are unchanged. Orchestrator isolation stage S2, so the read-only close-out verifier writes nothing. Outputs and Steps updated.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

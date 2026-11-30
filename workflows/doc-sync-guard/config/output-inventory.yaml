@@ -425,6 +425,18 @@ rows:
     seed: true
     provenance: ["sweep-1"]
 
+  - path: ".venv-313/"
+    assertion: out-of-scope
+    reason: the previous project environment, moved aside during the Python 3.14 move and kept for rollback; third-party package content
+    seed: false
+    provenance: ["sweep-1"]
+
+  - path: ".venv-314/"
+    assertion: out-of-scope
+    reason: the test environment built beside the project one during the Python 3.14 move; third-party package content
+    seed: false
+    provenance: ["sweep-1"]
+
   - path: "venv/"
     assertion: out-of-scope
     reason: alternate virtualenv location

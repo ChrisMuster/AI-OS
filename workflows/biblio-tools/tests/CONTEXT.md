@@ -1,6 +1,6 @@
 # Biblio Tools — Tests
 
-**Last modified:** 2026-11-26
+**Last modified:** 2026-11-29
 
 ## Purpose
 Standalone unit tests for the biblio-tools MCP server and setup scripts. Covers the knowledge-graph query dispatcher's pure argv helper (`build_kg_query_argv` in `server.py`: the required-argument matrix and argv construction for each read-only command) and the `_run_json_script` helper's failure handling (non-zero exit, spawn failure, and unparseable/missing stdout all becoming structured errors). Both run without spawning a subprocess or starting the server. Also covers the Python floor checks in `verify.py` and `setup.py`: the FAIL/PASS/WARN judgement, the `surface` marker reaching the summary and plain-text output, and the `.venv` interpreter check. Also covers verify.py's Codex hook trust check, including two live checks against the installed Codex, its Codex MCP registry check and its review-orchestration SDK check, and the shared `runtime.process_is_alive`, and lifecycle_check.py's Codex plugin check. Live protocol-level coverage of the tools is provided separately by `scripts/mcp_smoke.py`.
@@ -46,9 +46,8 @@ None. Tests import the server module and call the pure helper directly.
 - The missing-`tomllib` tests fake the old Python by blocking the import and mocking the floor result; no Python below 3.11 is installed here to run them for real.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-11-26.
+Earlier history archived to LOG.md on 2026-11-29.
 
-- 2026-06-22 — Knowledge-graph Phase 5: added a test_kg_query.py case asserting `include_memory=True` appends `--layer memory` (and is absent by default).
 - 2026-06-23 — Knowledge-graph Phase 6: added test_kg_query.py cases asserting `include_wiki=True` appends `--layer wiki`, and that `include_memory` + `include_wiki` together append both `--layer` pairs in order (memory before wiki).
 - 2026-06-23 — Knowledge-graph Phase 8: added a test_kg_query.py case asserting `include_conversation=True` appends `--layer conversation`, and extended the all-layers case to expect `[memory, wiki, journal, conversation]` in build order (the equivalent `include_journal` case landed with Phase 7).
 - 2026-06-24 — Knowledge-graph session-search cross-reference: added test_kg_query.py cases for the `sessions` command (positional id + default `--limit 10` + `--json`; `terms`/`since`/`ai`/`source` threading; unset filters omitted) and added `sessions` to the require-id matrix. 18 dispatcher tests, all green.
@@ -62,3 +61,4 @@ Earlier history archived to LOG.md on 2026-11-26.
 - 2026-11-24 - Documentation only, for the `mcp` 2 migration: the `mcp` dependency line now names version 2 and `MCPServer`, and notes that importing `server.py` no longer starts its watchdog. No test file changed.
 - 2026-11-24 - Added test_verify_codex_registry.py (3 tests) for the fix to verify.py's Codex MCP registry check, which failed with WinError 2 once Codex was installed as a `.cmd` shim. With the old bare-name call restored in place, two of the three failed with that same error. Then added test_runtime.py (8 tests) for cross-review R1-1's fix to `process_is_alive`; in the Linux checks image, with HEAD's runtime.py mounted in its place, the zombie test failed. Then added test_lifecycle_check.py (3 tests) for cross-review R4-1; against the check as it was before that repair, the pipe-holding test hung until killed after 90 s.
 - 2026-11-26 - test_verify_review_sdks.py: the name-matching test sets aside `openai-codex-cli-bin`, newly pinned in review-orchestration's requirements file by the check-for-updates item, since it is the Codex SDK's binary rather than an SDK verify.py should probe. It also asserts that name is in the file. The close-out verifier caught the failure; with an unlisted `some-new-sdk==1.0` line planted in the requirements file, the test still fails. The two oldest Revision History entries were archived to LOG.md.
+- 2026-11-29 - test_verify_codex_hooks.py's `test_old_python_still_gets_its_floor_report` builds its check label from `verify.PYTHON_FLOOR` instead of the literal "Python 3.13+", for the Python 3.14 move, so the next floor move does not have to edit it. No assertion changed. The oldest Revision History entry was archived to LOG.md.

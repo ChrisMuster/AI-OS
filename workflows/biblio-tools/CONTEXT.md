@@ -1,6 +1,6 @@
 # Biblio Tools
 
-**Last modified:** 2026-11-26
+**Last modified:** 2026-11-29
 
 ## Purpose
 Provides Book Dragon's canonical Python runtime, setup verification, cross-platform workflow launcher, and MCP (Model Context Protocol) server. The same project commands work for every AI; MCP-capable clients additionally receive typed tools, while other clients run the underlying scripts directly.
@@ -41,7 +41,7 @@ Each tool returns structured output: success status, stdout, stderr, and return 
 - Codex (optional, external) - verify.py starts the installed Codex's app-server to ask whether it will run the project's Codex hooks defined for `workflows/rule-hooks/` [[workflows/rule-hooks/CONTEXT]]. Absent Codex, that one check is skipped with a quiet WARN.
 
 ## Known Issues
-- The project's Python floor (3.13) is held in three places that must move together: `PYTHON_FLOOR` in `scripts/verify.py`, `PYTHON_FLOOR` in `scripts/setup.py`, and the gate in `workflows/web-research/scripts/run.py` [[workflows/web-research/scripts/CONTEXT]]. A test asserts the first two agree; the third is not checked. The floor is judged against two interpreters, the one running verify.py and the project `.venv` that workflows are handed to, because they differ on the script route (the MCP route runs verify.py inside `.venv`). Below the floor is a FAIL; above it is a WARN tagged `"surface": true`, which AGENTS.md startup step 6c reports even though it is otherwise silent on WARNs, because the floor is only tested while it is the version the project runs. When both interpreters are the same newer version, the one cause produces two surfaced warnings; accepted as the cost of checking both.
+- The project's Python floor (3.14) is held in three places that must move together: `PYTHON_FLOOR` in `scripts/verify.py`, `PYTHON_FLOOR` in `scripts/setup.py`, and the gate in `workflows/web-research/scripts/run.py` [[workflows/web-research/scripts/CONTEXT]]. A test asserts the first two agree; the third is not checked. The floor is judged against two interpreters, the one running verify.py and the project `.venv` that workflows are handed to, because they differ on the script route (the MCP route runs verify.py inside `.venv`). Below the floor is a FAIL; above it is a WARN tagged `"surface": true`, which AGENTS.md startup step 6c reports even though it is otherwise silent on WARNs, because the floor is only tested while it is the version the project runs. When both interpreters are the same newer version, the one cause produces two surfaced warnings; accepted as the cost of checking both.
 - A `.venv` built below the floor is refused rather than repaired: `setup.py --check` fails and `setup.py` stops before installing, telling the user to delete `.venv` and rerun. The script never deletes it. Only a mocked probe proves the below-floor path, since this machine has no older Python installed.
 - Adding a new project script requires adding one tool to server.py and one entry to AGENT-SETUP.md.
 - Adding a new AI requires updating the `AI_REQUIREMENTS` mapping in verify.py with its native MCP config format and updating the per-AI section in `AGENT-SETUP.md` [[AGENT-SETUP]].
@@ -49,8 +49,7 @@ Each tool returns structured output: success status, stdout, stderr, and return 
 - Codex raw `mcp_servers` registration can appear in `codex mcp list` while failing to expose tools to agents. Codex now uses the project-local `biblio_tools` plugin-backed MCP server; existing sessions must be restarted before that tool palette is available.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-11-26.
-- 2026-06-24 - Investigated Codex Desktop MCP availability (config and protocol checks pass, but the session does not inject project-local tools into the callable palette). The working investigation notes are kept local-only (gitignored) and are not listed in Contents; the open issue is tracked in the backlog.
+Earlier history archived to LOG.md on 2026-11-29.
 - 2026-06-24 - Corrected the Codex Desktop setup verifier so its MCP handshake timeout now matches the documented 90-second smoke-test allowance.
 - 2026-06-24 - Raised the verifier's project-venv MCP import probe timeout to prevent slow Windows process startup from producing a false MCP package warning.
 - 2026-06-24 - Fixed Codex project-config path handling: `.codex/config.toml` now launches Biblio Tools from the project root, and verify.py validates the same configured cwd.
@@ -64,3 +63,4 @@ Earlier history archived to LOG.md on 2026-11-26.
 - 2026-11-20 - Setup verification gained a check, for every AI, that the review-orchestration workflow's two SDKs are installed in the `.venv`, a WARN and never a FAIL when one is missing (review-orchestration A6). Added `tests/test_verify_review_sdks.py`. Tests entry and Dependencies updated; the oldest Revision History entry was archived to LOG.md.
 - 2026-11-24 - Migrated to `mcp` 2 (2.3.0): `requirements.txt` now reads `mcp>=2,<3` and the server uses `MCPServer`. Under v2 a stdio server's stdin is the null device, so server.py's stdin watchdog could no longer see a closed client; it now exits when launch.py dies, which launch.py names to it by process ID (the user's decision D1). Contents and Dependencies updated; the oldest Revision History entry was archived to LOG.md. In the same task, verify.py's Codex MCP registry check was fixed to run Codex by its resolved path, so a `codex.cmd` shim is found; the tests entry names the new test file.
 - 2026-11-26 - `requirements.txt` declares `packaging>=24`, which the widened check-for-updates workflow imports directly (it was installed already, as a dependency of other packages, so nothing changes on an existing machine). Contents updated; the oldest Revision History entry was archived to LOG.md.
+- 2026-11-29 - Project Python floor raised from 3.13 to 3.14 (the Python 3.14 move, decision D2): `PYTHON_FLOOR` in verify.py and setup.py and web-research's `--check` gate now say 3.14. Known Issues updated; the oldest Revision History entry was archived to LOG.md.

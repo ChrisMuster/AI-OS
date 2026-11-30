@@ -1,6 +1,6 @@
 # Knowledge Graph
 
-**Last modified:** 2026-10-07
+**Last modified:** 2026-11-29
 
 ## Purpose
 Deterministic, script-driven indexer that parses the project's `CONTEXT.md` files and approved root files into a rebuildable node/edge graph, then validates and traverses it. It turns existing project structure and relationships - directory hierarchy, Contents references, Dependencies, and Obsidian `[[links]]` - into queryable indexes for traversal, impact analysis, orphan detection, duplicate detection, and broken-reference validation. The default build covers tracked structural content. Opt-in content layers can be added with repeatable `--layer` flags for memory, wiki, journal, and conversation content. The build and read-only query commands are also exposed to MCP-capable AI clients through the Biblio Tools `build_knowledge_graph` and `query_knowledge_graph` tools; the CLI remains the contract.
@@ -42,7 +42,7 @@ Deterministic, script-driven indexer that parses the project's `CONTEXT.md` file
 - `templates/` [[templates/CONTEXT]] - Standard CONTEXT.md and LOG.md templates used to scaffold this workflow.
 - `workflows/session-search/` [[workflows/session-search/CONTEXT]] - Runtime dependency of the `sessions` command only; absent or unreadable indexes degrade to an empty result.
 - `workflows/biblio-tools/` [[workflows/biblio-tools/CONTEXT]] - Exposes the build and query commands as MCP tools.
-- Python 3.13+ standard library.
+- Python 3.14+ standard library.
 - `git` (optional) - Used for gitignore-aware directory pruning; the workflow falls back if Git is unavailable.
 
 ## Known Issues
@@ -68,3 +68,4 @@ Earlier history archived to LOG.md on 2026-06-24.
 - 2026-08-23 - Documented the saved index as an optional cache rather than the graph, in Outputs and Known Issues, after its two-month-old `meta.json` was read as evidence that the graph itself had gone stale. It had not: every command rebuilds in memory from the current files, `--from-index` is opt-in and accepted only by `stats`, and the full audit's graph findings therefore come from a fresh build every run. The saved figures were 185 nodes and 571 edges against a live 317 and 1288, a gap wide enough to look like a fault, which is why the misreading is recorded as a Known Issue rather than only corrected in Outputs. The index was rebuilt in the same pass so the saved files match the current project. No behavioural change.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13; the scripts and tests CONTEXT files follow. No behaviour change.
 - 2026-10-07 - `validate` gained `--no-log` (no LOG.md entry), with tests; Steps updated. Orchestrator isolation stage S2, for the read-only close-out verifier.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14; the scripts and tests CONTEXT files follow. No behaviour change.

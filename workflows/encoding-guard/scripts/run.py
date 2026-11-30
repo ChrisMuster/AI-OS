@@ -119,8 +119,12 @@ TEXT_NAMES = {".gitignore", ".gitattributes"}
 
 # Never descended into: version-control internals, virtualenvs, dependency
 # trees, caches, and IDE/tooling config that hold no project-authored prose.
+# `.venv-313` and `.venv-314` are the Python 3.14 move's side environments (the
+# old `.venv` kept for rollback, and the test environment), named exactly as
+# `.gitignore` names them: third-party packages, not project text.
 SKIP_DIRS = {
-    ".git", "__pycache__", ".venv", "venv", "node_modules", ".obsidian",
+    ".git", "__pycache__", ".venv", ".venv-313", ".venv-314", "venv",
+    "node_modules", ".obsidian",
     ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".idea", ".vscode", ".cache", ".tox", ".svn", ".hg",
 }

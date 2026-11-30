@@ -1,6 +1,6 @@
 # Doc-Verify - Tests
 
-**Last modified:** 2026-09-23
+**Last modified:** 2026-11-29
 
 ## Purpose
 Hermetic tests for doc-verify, and the executable form of its verification protocol. Every check carries three controls, named as such in the test names, because the defect that prompted this workflow was a checker proved by the wrong control: a checker that passes only a negative control has shown it does not over-fire, which is the failure mode nobody was worried about.
@@ -34,7 +34,7 @@ No git, no network, and no dependence on any real document, so the suite is dete
 
 ## Dependencies
 - `workflows/doc-verify/scripts/run.py` [[workflows/doc-verify/scripts/CONTEXT]] - the module under test, loaded by `importlib` from a file path.
-- Python 3.13+ standard library only (`unittest`, `tempfile`, `importlib`, `subprocess`, `json`, `sys`).
+- Python 3.14+ standard library only (`unittest`, `tempfile`, `importlib`, `subprocess`, `json`, `sys`).
 - `workflows/close-out/` [[workflows/close-out/CONTEXT]] discovers and runs this suite (`tests/test_*.py`) as part of the close-out verifier.
 
 ## Known Issues
@@ -56,3 +56,4 @@ No git, no network, and no dependence on any real document, so the suite is dete
 - 2026-08-06 - Added `SequenceSweepTests`, 17 tests for the opt-in sequence sweep. The class is the first in this suite that is **both** kinds of checker at once, and its docstring says so: the candidate half counts, so a legal sequence statement must be found, while the known-members half validates, so a config whose declared members are all reachable must produce nothing and a config naming an unreachable member is an illegal instance belonging under rejection control. Conflating those two readings is exactly the taxonomy error this file's Purpose was rewritten to prevent, and a check that carries both had to state which half each control belongs to. The rejection controls include the real regression reconstructed: a relation vocabulary of ordering words only, against a member phrased "when this stage runs", which without the known-members control returns zero candidates and reads as a clean document. Also covers the sentence-splitting property (a subject and a relation in two different sentences of one paragraph are not a candidate), the de-wrapping property inherited from `logical_lines`, and the opt-in property, that a run with no config produces no sequence findings at all. Suite 101 -> 118.
 - 2026-08-31 - Added `SectionReferenceParseTests` and `XrefResolutionTests`, 18 tests for the opt-in cross-document reference sweep, split by the taxonomy this file's Purpose defines because the two halves are different kinds of checker. `find_section_references` counts, so a legal reference must be found, and its positive controls include the two wrapped shapes the check exists for: a quoted title broken across a line break and a `section` / number pair broken across one. Its negative controls are the discriminations that keep the sweep off wallpaper duty, that the bare word "section", a short quotation and a quoted table row are none of them references. `check_xref` validates, so a set whose references all resolve must produce nothing, and its rejection controls cover an unresolved bare number, a number missing from the document it explicitly names, and an unresolved quoted title reported at INFO rather than WARN. Three tests carry properties that are decisions rather than mechanics: a reference into a document not passed in is *unresolvable* rather than broken and produces no finding, a history-marked file has the identical message demoted to INFO, and a set containing no references at all FAILs as the sweep's own positive control. The first of those tests caught a real defect the pattern read as correct: a negative lookahead does not survive backtracking, so a targeted reference was being counted twice. Suite 118 -> 136.
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

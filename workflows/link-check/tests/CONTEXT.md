@@ -1,6 +1,6 @@
 # Link Check - Tests
 
-**Last modified:** 2026-10-07
+**Last modified:** 2026-11-29
 
 ## Purpose
 Tests for link-check's `--link` mode, and specifically for the regions it must not rewrite; in a second file, for `--audit --json` and `--no-log`; and in a third, for clean-copy mode and the project-root override. The `--link` suite exists because `add_links_to_file` mutates CONTEXT.md files in place and had no test coverage at all, which is how it went on inserting links into dated Revision History entries across three live files before anyone noticed.
@@ -33,7 +33,7 @@ The boundary tests sit outside the three controls on purpose. The skipped sectio
 
 ## Dependencies
 - `workflows/link-check/scripts/run.py` [[workflows/link-check/scripts/CONTEXT]] - the module under test, loaded by `importlib` from a file path.
-- Python 3.13+ standard library only (`unittest`, `tempfile`, `importlib`, `sys`).
+- Python 3.14+ standard library only (`unittest`, `tempfile`, `importlib`, `sys`).
 - `workflows/close-out/` [[workflows/close-out/CONTEXT]] discovers and runs this suite as part of the close-out verifier, by globbing `tests/test_*.py`.
 - `workflows/audit/` [[workflows/audit/CONTEXT]] - not imported, but its section-parser boundary is the definition these tests pin. If the audit changes where it thinks Revision History ends, the two tools stop agreeing and these tests will not notice.
 
@@ -51,3 +51,4 @@ The boundary tests sit outside the three controls on purpose. The skipped sectio
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-10-07 - Added test_json_and_no_log.py (7 tests) for `--audit --json` and `--no-log` (orchestrator isolation S2). After code review R4-2 the fixture sits in a temporary project root and the expected path is a literal; with `rel()` returning an absolute path or a file name, the exact-output test fails. After code review R5-1's sweep, the `--no-log` test also requires the dead link to be reported, so it fails if `--no-log` skips the audit. Planted one change at a time in memory, `--no-log` ignored, live links reported as dead, and `--json` allowed outside audit mode each fail a test. Purpose and Contents updated.
 - 2026-10-07 - Added test_root_and_clean_copy.py (10 tests) for clean-copy mode and the project-root override (orchestrator isolation S3). Planted one change at a time in the script, a host status without the marker, the ignore rules not asked, a git error read as ignored, the override ignored, and AGENTS.md not required each fail a test. The Known Issue saying `--audit` was untested was rewritten, since it no longer was.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

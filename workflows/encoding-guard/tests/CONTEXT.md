@@ -1,6 +1,6 @@
 # Tests
 
-**Last modified:** 2026-11-02
+**Last modified:** 2026-11-29
 
 ## Purpose
 Unit tests for the encoding-guard script. They exercise the pure detection and repair helpers without touching the real project tree, verify the directory walk scans authored hidden config dirs while pruning system and verbatim-data dirs, and assert the guard's own source stays pure ASCII so it can never flag or repair itself.
@@ -24,7 +24,7 @@ python workflows/encoding-guard/tests/run_tests.py
 
 ## Dependencies
 - `workflows/encoding-guard/scripts/run.py` [[workflows/encoding-guard/scripts/CONTEXT]] - The module under test, imported directly.
-- Python 3.13+ standard library (unittest, tempfile).
+- Python 3.14+ standard library (unittest, tempfile).
 
 ## Known Issues
 None.
@@ -41,3 +41,5 @@ None.
 - 2026-09-23 - The comment on the `.write_text` negative control in `test_compliant_writes_are_clean` rewritten: it called that spelling outside the 3.9 floor, and on the new 3.13 floor it is acceptable. Dependencies says 3.13+. No assertion changed.
 - 2026-10-28 - Added `TestModuleOpenCalls` (32 tests) and `TestModuleOpenPremises` (3 tests), suite 95 to 130, for the `io.open`, `codecs.open` and `gzip.open` coverage. Each function has all three controls: compliant calls that must stay silent, non-compliant text calls that must be reported with complete finding counts, severities and the reason, and lookalikes that must not be reported (binary `gzip.open` calls including `"w"` and `"a"`, `codecs.open` writes with an encoding and no `newline=`, binary calls with a wrong encoding, `.open` on `os`, `tarfile`, `zipfile`, `bz2`, `lzma`, `shelve`, `dbm` and `webbrowser`, chained receivers on the three, and the names inside a string, a docstring and a comment). One control pins that builtin `open(p, "wb", encoding="cp1252")` still WARNs, so the binary skip stays gated on the new names. Each covered alias form has its own test. The premises class checks the standard-library facts the rules assume against the running interpreter, calling the functions through local names so this file never presents the guard with a real module open. `TestCallDiscovery.test_open_style_modules_with_the_builtin_signature_stay_silent`, which pinned the old false negative, was rewritten in place as `test_open_style_modules_with_the_builtin_signature_are_checked`.
 - 2026-11-02 - Added `TestStdoutReconfigure` (38 tests), suite 130 to 168, for the advisory check that a `.py` printing to stdout calls `sys.stdout.reconfigure(encoding="utf-8")` somewhere in the file. Three control groups plus pipeline controls: 13 compliant scripts that must produce nothing (reconfigure at top level, multiline, inside a helper, after the print, every UTF-8 spelling, a `sys` alias, `from sys import stdout`, `from sys import stdout as output` (whose test also checks that a write through the alias with no reconfigure is reported; added after review), an unreadable value, a splat, and files with no print); 15 non-compliant scripts that must give exactly one INFO naming the file and the reason (bare, empty and helper prints, `file=sys.stdout`, `file=None`, `sys.stdout.write`/`writelines`, `print(*args)`, many prints, a reconfigure with no or a wrong encoding, a stderr or other receiver, the pinned loop-variable false positive, a test-file path, and the call named only in a comment or string); 5 lookalikes that must not be reported (the words only in strings and comments, a `def print`, prints to stderr or a file handle, `print(**kw)`); and 5 safety controls (never WARN, DEGRADED only on a parse failure, the existing finding unchanged and first in a mixed file, one INFO through `run_check` on a real tree, and a clean exit for an INFO-only tree).
+- 2026-11-29 - The comment on the `.write_text` negative control in `test_compliant_writes_are_clean` names the project's 3.14 floor rather than 3.13, and Dependencies says 3.14+, following the floor move. No assertion changed.
+- 2026-11-29 - `TestHiddenDirWalk` gains `test_side_environments_are_skipped_by_exact_name`: a non-UTF-8 file in `.venv-313` and in `.venv-314` is not walked, while the same file in `.venv-315` still is, so the skip stays an exact name rather than a prefix. Planted defects with no file edited: removing the two names fails it, and skipping `.venv-315` too fails its control. Suite 168 to 169.

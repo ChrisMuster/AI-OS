@@ -2976,6 +2976,51 @@ class TestA9HiddenDocumentNames(unittest.TestCase):
         self.assertIsNotNone(block)
         self.assertIn("without writing it out", block.reason)
 
+    @staticmethod
+    def indent(code):
+        return "\n".join("    " + line for line in code.split("\n"))
+
+    def test_indented_dash_c_code_is_read_as_python_3_14_runs_it(self):
+        """Python 3.14 move, finding C9. From 3.14, `python -c` strips the
+        indentation every line shares before compiling; 3.13 refused indented
+        code with `IndentationError`. The parser-based check returned None for
+        code that failed to parse, so the escape spellings, which only that
+        check catches, were blocked flat and ALLOWED indented, measured under
+        3.14.10 before this fix. Measured too: 3.14.10 runs two-line indented
+        `-c` code, so the multi-line case is real."""
+        for code in ("open('notes\\x2emd', 'w').write('x')",
+                     "p = 'notes\\N{FULL STOP}md'\n    open(p, 'w').write('x')"):
+            with self.subTest(code=code):
+                block, _ = decision_for(shell_ctx(f'python -c "    {code}"'))
+                self.assertIsNotNone(block, code)
+                self.assertEqual(block.rule, "A9", code)
+                self.assertIn("without writing it out", block.reason, code)
+
+    def test_every_hidden_spelling_is_refused_indented(self):
+        """The whole family, asked of the predicate, so no spelling depends on
+        a write shape to be caught once indented."""
+        for code, label in self.HIDDEN:
+            with self.subTest(label=label):
+                self.assertTrue(a9_hidden_documents(self.indent(code)), label)
+
+    def test_control_indented_names_written_out_are_not_hidden(self):
+        """The dedented text must be the text the names are compared with. A
+        name compared against the original, still-indented source is read at
+        the wrong columns and looks hidden, which would refuse the ordinary
+        spelling the remedy recommends."""
+        for code in ("open('notes.md', 'w')",
+                     "print('x')\nopen('notes.md', 'w')",
+                     "open('out.json', 'w').write('notes.md')"):
+            with self.subTest(code=code):
+                self.assertEqual(a9_hidden_documents(self.indent(code)), [], code)
+
+    def test_control_code_unparseable_even_dedented_is_still_none(self):
+        """Dedenting is a second reading, not a licence to guess: code that
+        still does not parse keeps the None that leaves the backstop in charge,
+        indented or not."""
+        self.assertIsNone(a9_hidden_documents(self.indent("open('notes.' 'md', 'w'))")))
+        self.assertIsNone(a9_hidden_documents("  open('a.md')\nopen('b.md')"))
+
     def test_the_hidden_name_check_is_linear_in_the_size_of_the_code(self):
         """An order-of-magnitude canary, like the other per-rule cost tests:
         the first implementation took 5.08 seconds on 2,000 document-named
@@ -6255,6 +6300,96 @@ class TestRootOverride(unittest.TestCase):
         module = self.load_fresh({"BOOK_DRAGON_ROOT": str(self.fixture),
                                   "BOOK_DRAGON_FIRE_LOG": str(sink)})
         self.assertEqual(Path(module.FIRE_LOG), sink)
+
+
+def _find_sh():
+    """A POSIX `sh` to run the git hook shim with: PATH first, then Git for
+    Windows' standard install folders. None when there is none."""
+    found = shutil.which("sh")
+    if found:
+        return found
+    for base in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramW6432", "")):
+        candidate = Path(base, "Git", "bin", "sh.exe") if base else None
+        if candidate and candidate.exists():
+            return str(candidate)
+    return None
+
+
+class TestPrecommitShimInterpreter(unittest.TestCase):
+    """The Python 3.14 move: the pre-commit shim ran a bare `python`, and only
+    the leftover packages in the old base 3.13 gave doc-sync-guard its PyYAML.
+    On a bare 3.14 the guard reported its output inventory DEGRADED at every
+    commit (live check L11, 2026-11-29). The shim now runs the project's own
+    `.venv` when there is one and keeps `python` as the fallback.
+
+    The real shim is run through `sh` in a throwaway folder holding a stub
+    `run.py` that prints the interpreter it ran under. A fake `python` is put
+    first on PATH in both cases, so "the venv was preferred" and "the fallback
+    was taken" each have a different answer to print."""
+
+    SHIM = PROJECT_ROOT / "workflows" / "rule-hooks" / "git-hooks" / "pre-commit"
+    STUB = "import sys\nprint('RAN-UNDER', sys.executable)\nprint('ARGS', sys.argv[1:])\n"
+    FAKE = "#!/bin/sh\necho PATH-PYTHON \"$@\"\n"
+
+    def setUp(self):
+        self.sh = _find_sh()
+        if self.sh is None:
+            self.skipTest("no POSIX sh on this machine")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        stub = self.root / "workflows" / "rule-hooks" / "scripts" / "run.py"
+        stub.parent.mkdir(parents=True)
+        stub.write_text(self.STUB, encoding="utf-8", newline="\n")
+        self.bin = self.root / "fakebin"
+        self.bin.mkdir()
+        fake = self.bin / "python"
+        fake.write_text(self.FAKE, encoding="utf-8", newline="\n")
+        fake.chmod(0o755)
+
+    def run_shim(self):
+        env = dict(os.environ)
+        env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
+        result = subprocess.run([self.sh, str(self.SHIM)], cwd=str(self.root), env=env,
+                                capture_output=True, text=True, encoding="utf-8",
+                                timeout=60)
+        return result.returncode, result.stdout + result.stderr
+
+    def make_venv(self):
+        """A working venv interpreter at the throwaway folder's `.venv`, laid
+        out as this platform's venv lays it out."""
+        venv = self.root / ".venv"
+        if os.name == "nt":
+            real = PROJECT_ROOT / ".venv"
+            (venv / "Scripts").mkdir(parents=True)
+            shutil.copy2(real / "Scripts" / "python.exe", venv / "Scripts" / "python.exe")
+            shutil.copy2(real / "pyvenv.cfg", venv / "pyvenv.cfg")
+            return venv / "Scripts" / "python.exe"
+        (venv / "bin").mkdir(parents=True)
+        os.symlink(sys.executable, venv / "bin" / "python")
+        return venv / "bin" / "python"
+
+    def test_the_project_venv_is_preferred(self):
+        if os.name == "nt" and not (PROJECT_ROOT / ".venv" / "pyvenv.cfg").exists():
+            self.skipTest("no project .venv to copy the launcher from")
+        expected = self.make_venv()
+        code, out = self.run_shim()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("PATH-PYTHON", out)
+        ran = next(line for line in out.splitlines() if line.startswith("RAN-UNDER"))
+        printed = ran.split(" ", 1)[1].strip()
+        # The relative path the shim ran, resolved against the throwaway root,
+        # is the interpreter Python reports as its own.
+        self.assertEqual(os.path.normcase(str((self.root / printed).resolve(strict=False))
+                                          if not Path(printed).is_absolute() else printed),
+                         os.path.normcase(str(expected)), out)
+        self.assertIn("ARGS ['--precommit']", out)
+
+    def test_control_with_no_venv_the_path_python_is_the_fallback(self):
+        code, out = self.run_shim()
+        self.assertEqual(code, 0, out)
+        self.assertIn("PATH-PYTHON workflows/rule-hooks/scripts/run.py --precommit", out)
+        self.assertNotIn("RAN-UNDER", out)
 
 
 if __name__ == "__main__":

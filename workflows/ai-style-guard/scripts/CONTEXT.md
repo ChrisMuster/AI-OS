@@ -1,6 +1,6 @@
 # Scripts
 
-**Last modified:** 2026-10-07
+**Last modified:** 2026-11-29
 
 ## Purpose
 Holds the AI-style guard's entry point and its pure, unit-tested helpers. The script collects added or changed lines from `git diff` (plus new untracked files), then runs the tier-1 and tier-2 detectors against each added line, reporting file:line locations. It is read-only by design. `main()` bootstraps into the project `.venv` (via `ensure_project_runtime()`) before scanning, so PyYAML is guaranteed and this guard runs rather than silently skipping.
@@ -24,7 +24,7 @@ Holds the AI-style guard's entry point and its pure, unit-tested helpers. The sc
 
 ## Dependencies
 - `workflows/ai-style-guard/config/ai-tells.yaml` [[workflows/ai-style-guard/config/CONTEXT]] - The tells definition, read at runtime.
-- `workflows/biblio-tools/scripts/runtime.py` [[workflows/biblio-tools/scripts/CONTEXT]] - `main()` calls `ensure_project_runtime()` to hand off to the project `.venv`, so PyYAML is always present. The `git` CLI is needed for diff discovery; otherwise the Python 3.13+ standard library.
+- `workflows/biblio-tools/scripts/runtime.py` [[workflows/biblio-tools/scripts/CONTEXT]] - `main()` calls `ensure_project_runtime()` to hand off to the project `.venv`, so PyYAML is always present. The `git` CLI is needed for diff discovery; otherwise the Python 3.14+ standard library.
 
 ## Known Issues
 - The hunk parser assumes `--unified=0` output (no context lines). It stays robust to stray context lines but is exercised and tuned for the zero-context form the script itself requests.
@@ -35,3 +35,4 @@ Holds the AI-style guard's entry point and its pure, unit-tested helpers. The sc
 - 2026-07-04 - `main()` now bootstraps into the project `.venv` via `ensure_project_runtime()` and `load_config` imports PyYAML unconditionally, so the guard runs rather than silently skipping when PyYAML is absent (a guard that skips reports a false clean).
 - 2026-09-23 - Dependencies line says Python 3.13+, following the project floor raised from 3.9 to 3.13. No behaviour change.
 - 2026-10-07 - With `BOOK_DRAGON_CLEAN_COPY=1` only, `main()` skips the `.venv` hand-off (orchestrator isolation S3, the user's decision 23), so the guard runs in the review orchestrator's offline container instead of reporting DEGRADED. Scoped to this guard; the shared `runtime.ensure_project_runtime` is unchanged. Inputs updated; tested in `tests/test_clean_copy_runtime.py`.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

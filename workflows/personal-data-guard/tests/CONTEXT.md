@@ -1,6 +1,6 @@
 # Tests
 
-**Last modified:** 2026-11-13
+**Last modified:** 2026-11-29
 
 ## Purpose
 Unit tests for the personal-data guard. They exercise the pure detection, allowlist, and marker-derivation helpers with in-memory fixtures that use invented names, so the tests never touch the real project tree. A dedicated test asserts the guard's own `run.py` source carries no real personal markers (every email and path literal in it is a placeholder its allowlist accepts), guaranteeing the guard can never flag itself. Trigger strings in the fixtures are assembled from fragments so the personal-looking literals never appear verbatim in this tracked source - the same self-exemption trick encoding-guard uses for its corruption signatures.
@@ -26,7 +26,7 @@ python workflows/personal-data-guard/tests/run_tests.py
 
 ## Dependencies
 - `workflows/personal-data-guard/scripts/run.py` [[workflows/personal-data-guard/scripts/CONTEXT]] - The module under test, imported directly.
-- Python 3.13+ standard library (unittest).
+- Python 3.14+ standard library (unittest).
 
 ## Known Issues
 - A fixture that must be caught has to use a registrable-looking domain, never a reserved one. `FAKE_EMAIL` in both `test_personal_data_guard.py` and `test_json_fields.py` was under `.test` until 2026-11-13, when reserved top-level names became placeholders and that fixture would have stopped being a leak at all.
@@ -37,3 +37,4 @@ python workflows/personal-data-guard/tests/run_tests.py
 - 2026-10-07 - Added test_json_fields.py (7 tests) for the findings' `file` and `kind` fields (orchestrator isolation S2). Planted one at a time in memory, a mislabelled kind, a missing file, the fields dropped from JSON, and an unknown kind accepted each fail a test.
 - 2026-10-07 - Added test_root_override.py (3 tests) for the project-root override (orchestrator isolation S3). Planted one change at a time in the script, the override ignored, the denylist read beside the script, and AGENTS.md not required each fail a test. Inputs updated for the git fixture. Then, for code review R9-1, three tests for `scanned` (3 to 6); scanned always true, and each skip site left unflagged, each fail a test.
 - 2026-11-13 - Added `TestReservedPlaceholders` (7 tests), suite 32 to 39, and moved `FAKE_EMAIL` in two files from a `.test` domain to `realmail.co`, since `.test` is now a placeholder. Planted in memory: matching a reserved word in any domain label fails the inner-label control, and dropping the one-letter rule fails the home-folder test.
+- 2026-11-29 - Dependencies line says Python 3.14+, following the project floor raised from 3.13 to 3.14. No behaviour change.

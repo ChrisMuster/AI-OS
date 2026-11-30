@@ -54,7 +54,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-BASE_IMAGE = "python:3.13-slim"
+BASE_IMAGE = "python:3.14-slim"
 IMAGE_REPO = "bookdragon-checks"
 REVIEW_REQUIREMENTS = "workflows/review-orchestration/requirements.txt"
 CONSTRAINTS_NAME = "constraints.txt"

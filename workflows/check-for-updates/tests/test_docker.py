@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Docker checks (plan test 6). No docker command or Docker Hub call is real."""
+import ast
 import sys
 import unittest
 from pathlib import Path
@@ -57,7 +58,7 @@ class TestDocker(unittest.TestCase):
     def get(self, digest=HEX):
         def _get(url):
             self.hub_calls.append(url)
-            return {"name": "3.13-slim", "digest": f"sha256:{digest}"}
+            return {"name": "3.14-slim", "digest": f"sha256:{digest}"}
         return _get
 
     def check(self, answer, docker, digest=HEX):
@@ -74,12 +75,12 @@ class TestDocker(unittest.TestCase):
 
     def test_digest_match_and_mismatch(self):
         rows, _ = self.check("already current", FakeDocker(), digest=HEX)
-        base = [r for r in rows if r["name"] == "python:3.13-slim"][0]
+        base = [r for r in rows if r["name"] == "python:3.14-slim"][0]
         self.assertEqual(base["change"], "up to date")
         rows, _ = self.check("already current", FakeDocker(), digest=OTHER)
-        base = [r for r in rows if r["name"] == "python:3.13-slim"][0]
+        base = [r for r in rows if r["name"] == "python:3.14-slim"][0]
         self.assertEqual(base["change"], "rebuild")
-        self.assertIn("docker pull python:3.13-slim", base["note"])
+        self.assertIn("docker pull python:3.14-slim", base["note"])
 
     def test_stale_checks_images_and_desktop_row(self):
         rows, status = self.check("updated to 4.52.0", FakeDocker())
@@ -128,7 +129,7 @@ class TestDocker(unittest.TestCase):
                     "already current", run=FakeDocker().run, get=lambda url: reply,
                     which=lambda name: "docker")
                 record(rows)
-                base = [r for r in rows if r["name"] == "python:3.13-slim"][0]
+                base = [r for r in rows if r["name"] == "python:3.14-slim"][0]
                 self.assertEqual(base["change"], "lookup failed")
                 self.assertIn("no usable digest", base["note"])
                 self.assertTrue(report.failed_sources(rows, {"Docker": status}))
@@ -144,11 +145,11 @@ class TestDockerCommandFailures(unittest.TestCase):
         return record(rows), status
 
     def base(self, rows):
-        return [r for r in rows if r["name"] == "python:3.13-slim"][0]
+        return [r for r in rows if r["name"] == "python:3.14-slim"][0]
 
     def test_image_not_pulled_stays_complete(self):
         docker = FakeDocker(inspect=(1, "Error response from daemon: No such image: "
-                                        "python:3.13-slim"))
+                                        "python:3.14-slim"))
         rows, status = self.check(docker)
         self.assertEqual(self.base(rows)["change"], "not checked")
         self.assertEqual(self.base(rows)["note"], "not pulled on this machine")
@@ -202,6 +203,46 @@ class TestDockerCommandFailures(unittest.TestCase):
         desktop = [r for r in rows if r["name"] == "Docker Desktop"][0]
         self.assertEqual(desktop["change"], "checked by hand")
         self.assertEqual(report.failed_sources(rows, {"Docker": status}), [])
+
+
+def _container_base_image(path):
+    """``BASE_IMAGE`` in review-orchestration's container.py, read off its parse tree
+    so the test does not import that workflow's code."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "BASE_IMAGE"):
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"no BASE_IMAGE assignment in {path}")
+
+
+class TestBaseImageAgrees(unittest.TestCase):
+    """The Python 3.14 move: the base image is one fact held in three places, the
+    image review-orchestration builds from, the image this workflow checks, and the
+    default used when the config names none. A move that changes one without the
+    others fails here."""
+
+    def test_the_three_names_agree(self):
+        import yaml
+        root = _HERE.parents[2]
+        config = yaml.safe_load((_HERE.parent / "config" / "sources.yaml").read_text(
+            encoding="utf-8"))
+        built = _container_base_image(
+            root / "workflows" / "review-orchestration" / "scripts" / "container.py")
+        self.assertEqual(config["docker"]["base_image"], built)
+        self.assertEqual(docker_check.DEFAULT_BASE_IMAGE, built)
+
+    def test_rejection_a_disagreeing_name_is_seen(self):
+        # Positive control for the reader: a file naming another image gives that
+        # name back, so the comparison above is not passing by reading nothing.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "container.py"
+            path.write_bytes(b'BASE_IMAGE = "python:9.99-slim"\n')
+            self.assertEqual(_container_base_image(path), "python:9.99-slim")
+            self.assertNotEqual(_container_base_image(path),
+                                docker_check.DEFAULT_BASE_IMAGE)
 
 
 if __name__ == "__main__":

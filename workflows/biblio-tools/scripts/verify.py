@@ -37,7 +37,7 @@ PROJECT_ROOT = SCRIPT_DIR.parent.parent.parent
 # The project's Python floor. It is the version the project runs, so every
 # ordinary test run tests it; check_python_version warns when that stops being
 # true. setup.py and web-research's run.py state the same floor.
-PYTHON_FLOOR = (3, 13)
+PYTHON_FLOOR = (3, 14)
 
 # ---------------------------------------------------------------------------
 # AI requirements mapping
