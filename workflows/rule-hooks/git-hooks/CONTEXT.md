@@ -1,12 +1,12 @@
 # Rule Hooks - Git Hooks
 
-**Last modified:** 2026-11-30
+**Last modified:** 2026-12-01
 
 ## Purpose
 The universal, AI-agnostic safety net: a git pre-commit hook that fires at commit time no matter who staged the change (any AI, or a manual commit). It runs two gates in order: a hard block on a commit that would put personal data into tracked files (rule B3, layer 2), then a warn-not-block doc-sync CONTEXT/LOG drift advisory that prints a loud block but lets the commit through (close-out is the deterministic gate for that). The advisory reports drift only: it keeps the guard's WARN findings and stays silent on any other severity. What it *records* is wider than what it prints - each fire appends the guard's `INFO` and `DEGRADED` counts to the gitignored fire-log - but nothing about that reaches the commit-time surface. It is the sole preventive layer for AIs without a native hook (e.g. Aider) and a backstop under every other AI.
 
 ## Contents
-- pre-commit - `workflows/rule-hooks/git-hooks/pre-commit` [[workflows/rule-hooks/git-hooks/CONTEXT]] - A small POSIX-sh shim that runs `workflows/rule-hooks/scripts/run.py` with `--precommit` under the project's `.venv` interpreter (`.venv/Scripts/python.exe` on Windows, `.venv/bin/python` elsewhere) when there is one, and under the PATH `python` otherwise. The detection logic lives in the workflow (reusing personal-data-guard); the shim is only the entry point.
+- pre-commit - `workflows/rule-hooks/git-hooks/pre-commit` - A small POSIX-sh shim that runs `workflows/rule-hooks/scripts/run.py` [[workflows/rule-hooks/scripts/CONTEXT]] with `--precommit` under the project's `.venv` interpreter (`.venv/Scripts/python.exe` on Windows, `.venv/bin/python` elsewhere) when there is one, and under the PATH `python` otherwise. The detection logic lives in the workflow (reusing personal-data-guard); the shim is only the entry point.
 
 ## Inputs
 - The staged/tracked files at commit time (discovered by personal-data-guard via git).
@@ -36,3 +36,4 @@ The universal, AI-agnostic safety net: a git pre-commit hook that fires at commi
 - 2026-08-04 - Recorded what this commit-time surface does not show: the doc-sync advisory keeps WARN findings only, so a DEGRADED finding is invisible at commit time and a degraded run looks clean here. Purpose, Outputs, Steps and Known Issues updated to match the filter the shim's gate applies; the shim itself is unchanged.
 - 2026-08-11 - Guard-coverage stage 14: the gate this shim calls now appends one `doc_sync_recording` line per fire to the gitignored fire-log, carrying the doc-sync guard's `INFO` and `DEGRADED` counts. Recorded here because this is the surface a person watches, and the visible behaviour at commit time is deliberately unchanged: the advisory still prints WARN findings and nothing else, so the new record is silent. The shim itself is untouched (still `run.py --precommit`).
 - 2026-11-30 - The shim now prefers the project's `.venv` interpreter and falls back to `python` (the Python 3.14 move, live check L11, at the user's Option A). It ran a bare `python`, and only leftover packages installed in the old base 3.13 had given doc-sync-guard its PyYAML; on the bare 3.14 the advisory's output inventory was DEGRADED at every commit. The real hook's fire-log record went from `degraded: 1` to `degraded: 0`. Contents, Dependencies and Known Issues updated.
+- 2026-12-01 - The close-out link pass removed a self-link from Contents and linked the referenced rule-hooks script to its directory context.

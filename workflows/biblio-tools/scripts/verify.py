@@ -23,6 +23,7 @@ import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -510,13 +511,75 @@ def _hook_label(event: str, matcher: str | None) -> str:
     return event + (f" {matcher}" if matcher else "")
 
 
+def _isolated_codex_hook_env(scratch: Path) -> dict[str, str]:
+    """Copy only project trust and hook state into a writable Codex home.
+
+    Codex creates temporary launcher files under CODEX_HOME even for a read-only
+    hooks/list request. A restricted verifier can read the user's config but may
+    not write there. Other global settings and credentials are not needed to
+    judge this project's hooks and must not be copied into the scratch home.
+    """
+    env, home = _codex_cli_env()
+    source = Path(home) / "config.toml"
+    lines: list[str] = []
+    if source.exists():
+        try:
+            import tomllib
+        except ImportError as exc:
+            raise RuntimeError("Python 3.11+ is required to read Codex hook approvals") from exc
+        config = tomllib.loads(source.read_text(encoding="utf-8"))
+        projects = config.get("projects", {})
+        states = config.get("hooks", {}).get("state", {})
+        if not isinstance(projects, dict) or not isinstance(states, dict):
+            raise ValueError("Codex project trust or hook state is not a table")
+        for name, item in projects.items():
+            if not isinstance(name, str) or not isinstance(item, dict):
+                raise ValueError("Codex project trust entry is malformed")
+            if "trust_level" not in item:
+                continue
+            trust = item["trust_level"]
+            if not isinstance(trust, str):
+                raise ValueError("Codex project trust level is malformed")
+            lines.extend((f"[projects.{json.dumps(name, ensure_ascii=False)}]",
+                          f"trust_level = {json.dumps(trust, ensure_ascii=False)}"))
+        for name, item in states.items():
+            if not isinstance(name, str) or not isinstance(item, dict):
+                raise ValueError("Codex hook approval entry is malformed")
+            has_hash = "trusted_hash" in item
+            has_enabled = "enabled" in item
+            if not (has_hash or has_enabled):
+                raise ValueError("Codex hook state has no approval or enabled flag")
+            if has_hash and not isinstance(item["trusted_hash"], str):
+                raise ValueError("Codex hook approval hash is malformed")
+            if has_enabled and not isinstance(item["enabled"], bool):
+                raise ValueError("Codex hook enabled flag is malformed")
+            lines.append(f"[hooks.state.{json.dumps(name, ensure_ascii=False)}]")
+            if has_hash:
+                lines.append(f"trusted_hash = {json.dumps(item['trusted_hash'], ensure_ascii=False)}")
+            if has_enabled:
+                lines.append(f"enabled = {str(item['enabled']).lower()}")
+    (scratch / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    env["CODEX_HOME"] = str(scratch)
+    return env
+
+
 def _query_codex_hooks(command: list[str], cwds: list[str], timeout: float = CODEX_HOOK_TIMEOUT) -> list:
     """Ask a Codex app-server for its hooks list and return the `data` entries.
 
     Speaks the app-server's line-delimited JSON-RPC over stdio: initialize, the
     initialized notification, then hooks/list. No model is called.
     """
-    env, _ = _codex_cli_env()
+    scratch = tempfile.TemporaryDirectory(prefix="book-dragon-codex-hooks-",
+                                          ignore_cleanup_errors=True)
+    try:
+        env = _isolated_codex_hook_env(Path(scratch.name))
+        return _query_codex_hooks_in_env(command, cwds, timeout, env)
+    finally:
+        scratch.cleanup()
+
+
+def _query_codex_hooks_in_env(command: list[str], cwds: list[str], timeout: float,
+                              env: dict[str, str]) -> list:
     proc = subprocess.Popen(
         command,
         stdin=subprocess.PIPE,

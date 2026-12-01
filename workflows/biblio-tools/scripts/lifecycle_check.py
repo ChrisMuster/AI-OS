@@ -134,6 +134,81 @@ def check_launcher_death_cleanup() -> tuple[bool, str]:
             server.stdin.close()
 
 
+CLIENT_ANSWER_WAIT = 90  # cold MCP launch and initialize response
+CLIENT_EXIT_WAIT = 30    # after client stdin closes while launcher parent lives
+CLIENT_READER_WAIT = 5   # do not block on a surviving process's output pipe
+
+
+def check_client_disconnect_cleanup() -> tuple[bool, str]:
+    """The real launcher and server must exit when a live client's pipe closes.
+
+    This process stays alive throughout, so the parent-death watchdog cannot make
+    the check pass. It covers the transport EOF path that replaces the idle exit.
+    """
+    python = shutil.which("python") or sys.executable
+    return _client_disconnect_cleanup(
+        [python, "workflows/biblio-tools/scripts/launch.py",
+         "workflows/biblio-tools/scripts/server.py"], PROJECT_ROOT)
+
+
+def _client_disconnect_cleanup(command, cwd) -> tuple[bool, str]:
+    """Handshake with a stdio server, close its client pipe, and bound every wait."""
+    proc = subprocess.Popen(
+        command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    answer: list[bytes] = []
+    reader = threading.Thread(
+        target=lambda: answer.append(proc.stdout.readline()), daemon=True)
+    reader.start()
+    try:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": "2025-11-25", "capabilities": {},
+                              "clientInfo": {"name": "lifecycle-check", "version": "0"}}}
+        try:
+            proc.stdin.write((json.dumps(request) + "\n").encode("utf-8"))
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            return False, "Server closed its pipe before the MCP initialize."
+        reader.join(CLIENT_ANSWER_WAIT)
+        if reader.is_alive() or not answer:
+            return False, f"Server did not answer an MCP initialize within {CLIENT_ANSWER_WAIT}s."
+        try:
+            reply = json.loads(answer[0])
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False, "Server returned an invalid MCP initialize response."
+        if not isinstance(reply, dict) or reply.get("id") != 1 or "result" not in reply:
+            return False, "Server did not complete the MCP initialize."
+        if proc.poll() is not None:
+            return False, "Launcher exited before the client pipe closed."
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=CLIENT_EXIT_WAIT)
+        except subprocess.TimeoutExpired:
+            return False, f"Server survived client pipe closure after {CLIENT_EXIT_WAIT}s."
+        if proc.returncode != 0:
+            return False, f"Launcher exited with status {proc.returncode} after client pipe closure."
+        return True, "Server exited after the client pipe closed with its parent alive."
+    finally:
+        if not proc.stdin.closed:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=CLIENT_READER_WAIT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        reader.join(CLIENT_READER_WAIT)
+        if reader.is_alive():
+            print("  [WARN] A process still holds the disconnected server's output "
+                  "pipe; a Biblio Tools server may be left running.", file=sys.stderr)
+        else:
+            proc.stdout.close()
+
+
 CODEX_PLUGIN = PROJECT_ROOT / ".codex" / "plugins" / "plugins" / "biblio-tools"
 
 
@@ -239,6 +314,14 @@ def _plugin_launcher_death(command, cwd, env, err) -> tuple[bool, str]:
         if any(thread.is_alive() for thread in readers):
             # Something still holds the pipe even with its stdin closed. Leave the
             # stream to the daemon reader rather than block on it, and say so.
+            # Close it once the reader finishes (for example after a test kills
+            # the surviving server), so the descriptor is not left to GC.
+            def close_after_readers() -> None:
+                for thread in readers:
+                    thread.join()
+                proc.stdout.close()
+
+            threading.Thread(target=close_after_readers, daemon=True).start()
             print("  [WARN] A process still holds the plugin server's output pipe; "
                   "a Biblio Tools server may be left running.", file=sys.stderr)
         else:
@@ -290,6 +373,7 @@ def main() -> None:
         ("MCP smoke", check_mcp_smoke),
         ("Parent-death cleanup", check_parent_death_cleanup),
         ("Launcher-death cleanup", check_launcher_death_cleanup),
+        ("Client-disconnect cleanup", check_client_disconnect_cleanup),
         ("Codex plugin launcher-death cleanup", check_codex_plugin_launcher_death),
         ("Reader stale-PID safety", check_reader_stale_pid_safety),
     ]

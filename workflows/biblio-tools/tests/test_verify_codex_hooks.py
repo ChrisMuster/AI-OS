@@ -14,19 +14,21 @@ Covered here:
   project with no hooks;
 - the search order for the Codex executable and the two path spellings;
 - the stdio protocol, against a fake app-server run as a real subprocess;
-- two live checks against the installed Codex, skipped visibly when none is
-  installed: the protocol works end to end, and a folder whose hook nobody
-  approved can never pass.
+- three live checks against the installed Codex, skipped visibly when none is
+  installed: the protocol works end to end, a disabled hook is reported, and
+  a folder whose hook nobody approved can never pass.
 
 Standard library only.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -338,6 +340,34 @@ FAKE_SERVER = textwrap.dedent('''
 ''')
 
 
+class TestIsolatedCodexHome(unittest.TestCase):
+    def test_copies_only_project_trust_and_hook_state(self):
+        with tempfile.TemporaryDirectory() as source_dir, tempfile.TemporaryDirectory() as scratch_dir:
+            source = Path(source_dir)
+            scratch = Path(scratch_dir)
+            (source / "config.toml").write_text(
+                '[projects."C:\\\\project"]\ntrust_level = "trusted"\n'
+                '[hooks.state."C:\\\\project\\\\.codex\\\\config.toml:stop:0:0"]\n'
+                'trusted_hash = "sha256:abc"\nenabled = false\n'
+                '[hooks.state."disabled-without-approval"]\nenabled = false\n'
+                '[projects."emoji-🔒"]\ntrust_level = "trusted"\n'
+                '[projects."unrelated-project"]\nmodel = "some-model"\n'
+                '[mcp_servers.private]\napi_key = "must-not-copy"\n',
+                encoding="utf-8", newline="\n")
+            with mock.patch.object(verify, "_codex_cli_env", return_value=({}, str(source))):
+                env = verify._isolated_codex_hook_env(scratch)
+            copied_text = (scratch / "config.toml").read_text(encoding="utf-8")
+            copied = tomllib.loads(copied_text)
+            self.assertEqual(env["CODEX_HOME"], str(scratch))
+            self.assertEqual(copied["projects"], {"C:\\project": {"trust_level": "trusted"},
+                                                   "emoji-🔒": {"trust_level": "trusted"}})
+            self.assertEqual(copied["hooks"]["state"],
+                             {"C:\\project\\.codex\\config.toml:stop:0:0":
+                              {"trusted_hash": "sha256:abc", "enabled": False},
+                              "disabled-without-approval": {"enabled": False}})
+            self.assertNotIn("must-not-copy", copied_text)
+
+
 class TestProtocol(unittest.TestCase):
     """_query_codex_hooks against a fake app-server run as a real subprocess."""
 
@@ -395,6 +425,24 @@ class TestLiveCodex(unittest.TestCase):
         # Whatever the approvals, Codex must list every hook the config defines;
         # this is what proves the config and Codex count hooks the same way.
         self.assertNotIn("does not list", result["detail"])
+
+    def test_disabled_hook_is_reported_from_isolated_home(self):
+        cwd = verify._project_root_spellings()[0]
+        listed = verify._query_codex_hooks(self.command, [cwd])
+        hook = next(row for row in listed[0]["hooks"] if row.get("source") == "project")
+        with tempfile.TemporaryDirectory() as source_dir:
+            source = Path(source_dir)
+            (source / "config.toml").write_text(
+                f'[projects.{json.dumps(cwd.lower())}]\ntrust_level = "trusted"\n'
+                f'[hooks.state.{json.dumps(hook["key"])}]\nenabled = false\n',
+                encoding="utf-8", newline="\n")
+            env, _ = verify._codex_cli_env()
+            with mock.patch.object(verify, "_codex_cli_env", return_value=(env, str(source))):
+                disabled = verify._query_codex_hooks(self.command, [cwd])
+        match = next(row for row in disabled[0]["hooks"] if row.get("key") == hook["key"])
+        self.assertFalse(match["enabled"])
+        self.assertEqual(verify.judge_codex_hooks(disabled, verify._project_codex_hooks(),
+                                                  [cwd])["status"], "FAIL")
 
     def test_a_folder_nobody_approved_cannot_pass(self):
         tmp = Path(tempfile.mkdtemp())

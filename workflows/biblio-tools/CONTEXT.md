@@ -1,13 +1,13 @@
 # Biblio Tools
 
-**Last modified:** 2026-11-29
+**Last modified:** 2026-12-01
 
 ## Purpose
 Provides Book Dragon's canonical Python runtime, setup verification, cross-platform workflow launcher, and MCP (Model Context Protocol) server. The same project commands work for every AI; MCP-capable clients additionally receive typed tools, while other clients run the underlying scripts directly.
 
 ## Contents
 - scripts/ - `workflows/biblio-tools/scripts/` [[workflows/biblio-tools/scripts/CONTEXT]] - Shared runtime setup and hand-off helpers, MCP server, per-AI verification, launcher, protocol smoke tests, and lifecycle checks.
-- tests/ - `workflows/biblio-tools/tests/` [[workflows/biblio-tools/tests/CONTEXT]] - Unit tests for the server's pure helpers (the knowledge-graph query dispatcher's argv assembly and the `_run_json_script` failure paths) and for the Python floor checks, the Codex hook output, trust and MCP registry checks and the review-orchestration SDK check in verify.py and setup.py.
+- tests/ - `workflows/biblio-tools/tests/` [[workflows/biblio-tools/tests/CONTEXT]] - Unit tests for the server's helpers, watchdog lifetime and client-disconnect cleanup, Python floor checks, and Codex hook, MCP registry and review SDK checks.
 - requirements.txt - `workflows/biblio-tools/requirements.txt` - Dependencies of the shared runtime, included by the root project manifest: MCP, held to version 2 (`mcp>=2,<3`), and `packaging>=24`, which check-for-updates uses directly for pip's version and requirements rules.
 - archived/ - `workflows/biblio-tools/archived/` [[workflows/biblio-tools/archived/CONTEXT]] - Holds the gitignored CODEX-MCP-AVAILABILITY-PLAN.md investigation notes; local-only.
 
@@ -49,9 +49,7 @@ Each tool returns structured output: success status, stdout, stderr, and return 
 - Codex raw `mcp_servers` registration can appear in `codex mcp list` while failing to expose tools to agents. Codex now uses the project-local `biblio_tools` plugin-backed MCP server; existing sessions must be restarted before that tool palette is available.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-11-29.
-- 2026-06-24 - Corrected the Codex Desktop setup verifier so its MCP handshake timeout now matches the documented 90-second smoke-test allowance.
-- 2026-06-24 - Raised the verifier's project-venv MCP import probe timeout to prevent slow Windows process startup from producing a false MCP package warning.
+Earlier history archived to LOG.md on 2026-12-01.
 - 2026-06-24 - Fixed Codex project-config path handling: `.codex/config.toml` now launches Biblio Tools from the project root, and verify.py validates the same configured cwd.
 - 2026-06-25 - Added the Codex plugin-backed Biblio Tools route and updated setup verification to check the enabled `biblio_tools` registry entry.
 - 2026-07-10 - Task 3 hygiene sweep: moved the concluded CODEX-MCP-AVAILABILITY-PLAN.md investigation notes into a new `archived/` subdirectory (was loose in the workflow root), per the archive-plans-on-completion rule. No behaviour change.
@@ -64,3 +62,5 @@ Earlier history archived to LOG.md on 2026-11-29.
 - 2026-11-24 - Migrated to `mcp` 2 (2.3.0): `requirements.txt` now reads `mcp>=2,<3` and the server uses `MCPServer`. Under v2 a stdio server's stdin is the null device, so server.py's stdin watchdog could no longer see a closed client; it now exits when launch.py dies, which launch.py names to it by process ID (the user's decision D1). Contents and Dependencies updated; the oldest Revision History entry was archived to LOG.md. In the same task, verify.py's Codex MCP registry check was fixed to run Codex by its resolved path, so a `codex.cmd` shim is found; the tests entry names the new test file.
 - 2026-11-26 - `requirements.txt` declares `packaging>=24`, which the widened check-for-updates workflow imports directly (it was installed already, as a dependency of other packages, so nothing changes on an existing machine). Contents updated; the oldest Revision History entry was archived to LOG.md.
 - 2026-11-29 - Project Python floor raised from 3.13 to 3.14 (the Python 3.14 move, decision D2): `PYTHON_FLOOR` in verify.py and setup.py and web-research's `--check` gate now say 3.14. Known Issues updated; the oldest Revision History entry was archived to LOG.md.
+- 2026-12-01 - Removed the MCP server's four-hour idle shutdown because it closed live Codex sessions. The server still exits on launcher death. Added a watchdog regression test; tests/ Contents updated and the oldest Revision History entry archived to LOG.md.
+- 2026-12-01 - Added a real client-disconnect lifecycle check and two unit controls after Claude R1, covering the transport end-of-file path alongside launcher death. Updated the tests/ Contents line; the oldest Revision History entry was archived to LOG.md.

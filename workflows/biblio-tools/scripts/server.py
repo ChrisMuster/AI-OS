@@ -36,14 +36,6 @@ PYTHON = sys.executable
 # ---------------------------------------------------------------------------
 # Lifecycle — watchdog for orphan prevention
 # ---------------------------------------------------------------------------
-_last_activity = time.monotonic()
-_IDLE_TIMEOUT_SECS = 4 * 3600  # 4 hours
-
-def _touch_activity():
-    global _last_activity
-    _last_activity = time.monotonic()
-
-
 def _watched_pid() -> int:
     """The process whose death ends the server: launch.py, which names itself in
     ``LAUNCHER_PID_ENV``, or else the server's own parent. On Windows the direct
@@ -59,14 +51,14 @@ def _watched_pid() -> int:
 
 
 def _lifecycle_watchdog(watched_pid: int):
-    """Exit when the watched process dies or no tool calls arrive before the idle
-    timeout. ``mcp`` 2 points a stdio server's stdin at the null device, so a closed
-    client cannot be seen on stdin; the launcher's death is the signal instead."""
+    """Exit when the watched launcher dies. Idle time is not a reliable sign of a
+    closed MCP client: an active Codex session can go hours between tool calls.
+    ``mcp`` 2 diverts fd 0 but reads the original client pipe internally and ends
+    the server on end-of-file. This watchdog covers launcher death even if that
+    pipe stays open."""
     while True:
         time.sleep(10)
         if not process_is_alive(watched_pid):
-            os._exit(0)
-        if time.monotonic() - _last_activity > _IDLE_TIMEOUT_SECS:
             os._exit(0)
 
 
@@ -83,7 +75,6 @@ mcp = MCPServer(
 # ---------------------------------------------------------------------------
 async def _run_script(cmd: list[str]) -> dict:
     """Run a project script and return structured output."""
-    _touch_activity()
     try:
         process = await asyncio.create_subprocess_exec(
             *cmd,
@@ -531,7 +522,6 @@ async def get_timestamp() -> str:
     Returns a string like "2026-06-09T23:20:28+01:00".
     Cross-platform replacement for date +"%Y-%m-%dT%H:%M:%S%:z".
     """
-    _touch_activity()
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
@@ -558,7 +548,6 @@ async def append_log(
         action: One of: created, modified, started, completed, failed, archived.
         note: Short description of what happened.
     """
-    _touch_activity()
     # Resolve and validate path
     if directory == ".":
         log_path = PROJECT_ROOT / "LOG.md"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for lifecycle_check.py's Codex plugin check, `_plugin_launcher_death`.
+"""Tests for lifecycle_check.py's MCP process-lifetime checks.
 
 The check exists to catch a server that survives its launcher. Until cross-review
 R4-1 (2026-11-24) that very case hung the check: a reader thread stayed blocked on a
@@ -100,19 +100,49 @@ class PluginLauncherDeathTests(unittest.TestCase):
 
     def test_server_holding_the_pipe_fails_within_the_bound(self):
         said = io.StringIO()
-        with contextlib.redirect_stderr(said):
-            (ok, detail), took = self._run("import subprocess\n" + IGNORES_STDIN + WITH_SERVER)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            with contextlib.redirect_stderr(said):
+                (ok, detail), took = self._run("import subprocess\n" + IGNORES_STDIN + WITH_SERVER)
+            self.assertFalse(ok)
+            self.assertIn("survived", detail)
+            self.assertLess(took, BOUND)
+            self.assertIn("may be left running", said.getvalue())
+            # Once the surviving server is killed, the deferred reader owns the
+            # stream cleanup. Collect here to detect any leaked file handle.
+            self._kill_server()
+            time.sleep(1)
+            gc.collect()
+        self.assertFalse([item for item in caught if issubclass(item.category, ResourceWarning)])
+
+
+class ClientDisconnectTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for name, value in {"CLIENT_ANSWER_WAIT": 5, "CLIENT_EXIT_WAIT": 2,
+                            "CLIENT_READER_WAIT": 2}.items():
+            patcher = mock.patch.object(lifecycle_check, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _run(self, program):
+        started = time.monotonic()
+        verdict = lifecycle_check._client_disconnect_cleanup(
+            [sys.executable, "-c", ANSWER + "\n" + program], self.folder)
+        return verdict, time.monotonic() - started
+
+    def test_client_pipe_close_ends_server(self):
+        (ok, detail), took = self._run("import sys; sys.stdin.buffer.read()")
+        self.assertTrue(ok, detail)
+        self.assertLess(took, BOUND)
+
+    def test_process_ignoring_client_pipe_close_fails_within_bound(self):
+        (ok, detail), took = self._run("import time; time.sleep(120)")
         self.assertFalse(ok)
         self.assertIn("survived", detail)
         self.assertLess(took, BOUND)
-        self.assertIn("may be left running", said.getvalue())
-        # The check leaves the held stream to its reader on purpose; once the server is
-        # killed, collect it here so its ResourceWarning does not land in another test.
-        self._kill_server()
-        time.sleep(1)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", ResourceWarning)
-            gc.collect()
 
 
 if __name__ == "__main__":
