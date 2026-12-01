@@ -1,6 +1,6 @@
 # Conversations
 
-**Last modified:** 2026-06-03
+**Last modified:** 2026-11-30
 
 ## Purpose
 A personal archive of notable conversations with Biblio, saved by choice when a discussion is worth keeping. Each file is a summarised record of ideas explored, decisions made, and threads left open.
@@ -32,3 +32,5 @@ N/A — not a workflow directory. Saving is triggered on demand during any sessi
 
 ## Revision History
 - 2026-06-03 — Initial creation.
+- 2026-11-30 - Saved the Turningstone AI Niche Finder discussion as a personal conversation handoff; the archive format and naming convention remain the same.
+- 2026-11-30 - Added the remaining identified source links and a direct local skill link to the Niche Finder handoff.
