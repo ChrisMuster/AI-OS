@@ -24,8 +24,9 @@ $packet
 
 CHANGED FILES TO COVER
 $changed_files
+$coverage
 
 THE DIFF
 $diff
 
-Return the closed reply schema. Use an empty findings list when nothing is wrong. Each finding has class plan-readiness for a defect in the work or review-process for a defect in how review is run. State in consequence what goes wrong on realistic input. Do not put a finding label in a title; use reraises to name an earlier label. If the brief names another packet (an orchestrated run's, when its work is being finished by hand), read that packet too, and check each of its findings and dated Repair lines against the work as part of this review. reraises may name only a label in this round's packet, shown above; any other label makes the reply invalid. A finding from another packet, such as an orchestrated run's, that is still not fixed is a new finding: name its label in wrong, and leave reraises empty.
+Return the closed reply schema. Use an empty findings list when nothing is wrong. Each finding has class plan-readiness for a defect in the work or review-process for a defect in how review is run. State in consequence what goes wrong on realistic input. Do not put a finding label in a title; use reraises to name an earlier label. If the brief names another packet (an orchestrated run's, when its work is being finished by hand), read that packet too, and check each of its findings and dated Repair lines against the work as part of this review. reraises may name only a label in this round's packet, shown above; any other label makes the reply invalid. A finding from another packet, such as an orchestrated run's, that is still not fixed is a new finding: name its label in wrong, and leave reraises empty.$coverage_reply

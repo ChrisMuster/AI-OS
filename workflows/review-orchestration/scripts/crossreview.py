@@ -1043,11 +1043,24 @@ def _prompt(root, brief, round_no, packet, checks, diff, reviewer, reviewed):
     tool_rules = ("A Grep call carrying the glob option is refused; use path or type."
                   if reviewer == "claude" else
                   "Shell commands are for read-only git and file reads, never project code.")
+    # A code reply must list every changed file in files_reviewed (loop.covered), and
+    # until this was said here only the reply schema carried the field: R7 and R8 of
+    # the Python 3.14 review were each lost to a reply that grouped or skipped files.
+    # A plan reply has no such field, so a plan round is told nothing.
+    coverage = coverage_reply = ""
+    if brief["Kind"] == "code":
+        coverage = ("Read every file above. files_reviewed must list each of these "
+                    "paths as its own entry, written exactly as shown. Do not group "
+                    "files (such as \"all CONTEXT.md changes\") or list only some: a "
+                    "path left out makes the reply invalid, and the round ends with "
+                    "no verdict.")
+        coverage_reply = (f" Before replying, check that files_reviewed holds all "
+                          f"{len(reviewed)} paths listed under CHANGED FILES TO COVER.")
     return Template(template).substitute(round=f"R{round_no}",
         packet_path=f"memory/{brief['Item']}_review_packet.md", repair=repair,
         test_claim=test_claim, brief=brief["text"], packet=packet or packet_template(brief["Item"]),
         checks="\n".join(checks), diff=diff, reviewer=reviewer,
-        tool_rules=tool_rules,
+        tool_rules=tool_rules, coverage=coverage, coverage_reply=coverage_reply,
         changed_files="\n".join(reviewed) or "None")
 
 

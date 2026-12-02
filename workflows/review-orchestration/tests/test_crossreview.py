@@ -1462,6 +1462,33 @@ class RoundFlowTests(Fixture):
                                                 "codex", ["code/a.py"])
                 self.assertIn(wanted, rendered)
 
+    def test_code_prompt_says_files_reviewed_must_name_every_changed_file(self):
+        # loop.covered refuses a code reply whose files_reviewed misses a changed file,
+        # and the prompt once never said so: R7 and R8 of the Python 3.14 review were
+        # lost to replies that grouped the files or listed some. A plan reply has no
+        # files_reviewed field (review_schema), so a plan prompt must not ask for one.
+        reviewed = ["code/a.py", "code/b.py", "code/CONTEXT.md"]
+        for kind in ("code", "plan"):
+            with self.subTest(kind=kind):
+                brief = crossreview.read_brief(self.root,
+                    self.brief(kind=kind, under="plan.md" if kind == "plan" else "code"))
+                rendered = crossreview._prompt(self.root, brief, 1, None, [], "diff",
+                                               "codex", reviewed)
+                self.assertEqual("files_reviewed" in rendered, kind == "code")
+                if kind == "code":
+                    files_at = rendered.index("CHANGED FILES TO COVER")
+                    rule_at = rendered.index("files_reviewed must list each of these "
+                                             "paths as its own entry")
+                    self.assertLess(files_at, rule_at)
+                    self.assertLess(rule_at, rendered.index("THE DIFF"))
+                    self.assertIn("Do not group files", rendered)
+                    self.assertIn("a path left out makes the reply invalid", rendered)
+                    # The last thing read before replying names the count to check.
+                    self.assertIn("check that files_reviewed holds all 3 paths",
+                                  rendered.rsplit("THE DIFF", 1)[1])
+                    for path in reviewed:
+                        self.assertIn("\n" + path + "\n", rendered)
+
     def test_repair_wording_follows_the_packets_history_not_the_round_number(self):
         # A by-hand finish starts its own empty packet at a round above the run's
         # labels (plan 10.5 "Finishing by hand"); its first round is no repair round,
