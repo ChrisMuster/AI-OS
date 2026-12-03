@@ -3,6 +3,12 @@
 # Shared by Codex CLI, Codex Desktop, and Codex IDE extension.
 # See AGENT-SETUP.md for full setup instructions.
 
+# How many bytes of AGENTS.md Codex loads into a session. Codex's default is
+# 32 KiB, which cut AGENTS.md off part-way through its rules, so most of them
+# never reached Codex. Raised so the whole file is read, with headroom. This is
+# a top-level key and must stay above the first [table] header below.
+project_doc_max_bytes = 131072
+
 [mcp_servers.biblio-tools]
 # Disabled for Codex agent sessions. Biblio Tools is exposed through the
 # project-local Codex plugin at .codex/plugins/ so Codex uses the same
