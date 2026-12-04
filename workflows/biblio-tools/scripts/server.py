@@ -5,7 +5,7 @@ Usage (standalone):
     python workflows/biblio-tools/scripts/server.py
 
 Normally started automatically by the AI's MCP client via the registration
-in settings (e.g. .claude/settings.json, .gemini/settings.json, etc.).
+in settings (e.g. .mcp.json for Claude, the project Codex plugin for Codex).
 
 This server wraps existing project scripts as MCP tools with typed parameters.
 The underlying scripts are unchanged and still work via direct shell commands
@@ -499,7 +499,7 @@ async def verify_setup(ai_name: str) -> dict:
     results with PASS/FAIL/WARN status for each check.
 
     Args:
-        ai_name: The AI to verify setup for (e.g. "Claude Code", "Gemini CLI").
+        ai_name: The AI to verify setup for (e.g. "Claude Code", "Codex CLI").
             Use the exact name as shown in AGENT-SETUP.md.
     """
     cmd = [

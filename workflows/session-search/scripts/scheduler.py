@@ -7,9 +7,11 @@ then refreshes the SQLite FTS5 search index. PID-file-guarded to prevent
 duplicate instances. Auto-terminates after a configurable inactivity period
 (default: 4 hours) with no new sessions archived or indexed.
 
-Started at session startup by non-Claude AIs (Claude uses its own MCP
-scheduled task). Safe to run manually — exits immediately if another
-instance is already running.
+Started at session startup (AGENTS.md step 6f) on every surface without
+the scheduled-task MCP tools: Claude Code CLI, the Claude Code IDE
+extension, Codex and the Antigravity CLI stub. Only Claude Desktop uses
+its MCP scheduled task instead. Safe to run manually - exits immediately
+if another instance is already running.
 
 Usage:
     python scheduler.py              # Start scheduler (foreground)

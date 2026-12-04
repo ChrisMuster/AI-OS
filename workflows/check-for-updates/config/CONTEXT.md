@@ -1,6 +1,6 @@
 # Check For Updates - Config
 
-**Last modified:** 2026-11-29
+**Last modified:** 2026-12-04
 
 ## Purpose
 Holds the single source of truth for what the workflow inspects. Adding a CLI tool or a landscape-watch product is a config entry here, not new code.
@@ -36,3 +36,5 @@ N/A. Configuration directory, not a workflow.
 - 2026-11-27 - From Codex code review round R17: Known Issues notes that an empty file fails the run and that a mistake in the `landscape` block affects only the landscape status. The file itself is unchanged.
 - 2026-11-28 - From Codex code review round R18: Known Issues notes that a YAML syntax mistake, non-UTF-8 bytes or a repeated key fail the run. The file itself is unchanged and loads clean through the stricter loader. Then from round R21: Known Issues notes that a key written with no value fails the run; the file has none.
 - 2026-11-29 - The Python 3.14 move: `docker.base_image` is `python:3.14-slim`, matching review-orchestration's new base image. Known Issues notes the test that now ties the two together.
+- 2026-12-03 - The landscape watch list follows the project's supported AIs (Claude and Codex, plus the Antigravity stub): Cursor, Windsurf/Devin, GitHub Copilot, Cline and Aider were removed, and the Gemini CLI / Antigravity entry became Antigravity with Gemini CLI as its alias.
+- 2026-12-04 - After Codex review R4-1, Antigravity's Gemini CLI alias is removed: the landscape scan counts every alias mention as a signal, so an article that merely named Antigravity's predecessor raised a false Antigravity alert. A comment in `sources.yaml` says why.

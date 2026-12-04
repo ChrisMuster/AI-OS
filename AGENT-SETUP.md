@@ -1,8 +1,10 @@
 # Book Dragon — AI Setup Guide
 
-**Last updated:** 2026-11-29 (Python floor raised to 3.14)
+**Last updated:** 2026-12-03 (supported AIs narrowed to Claude and Codex)
 
-This file is the single reference for setting up Book Dragon with any supported AI. It covers what each AI needs, how to verify setup, and how to fix common issues.
+This file is the single reference for setting up Book Dragon with a supported AI. It covers what each AI needs, how to verify setup, and how to fix common issues.
+
+**Supported AIs:** Claude (Claude Code CLI, IDE extension and desktop app, and Claude Cowork) and Codex (Codex CLI, the Codex IDE extension and Codex Desktop). Antigravity CLI is kept as an untested stub. Every other AI the project once supported has been retired; see "Retired AIs" below.
 
 ## Quick start
 
@@ -60,9 +62,9 @@ The biblio-tools MCP server exposes project scripts as typed tools. For any AI s
 | `mcp` package | Install in the project `.venv`; commands are shown below. |
 | `.mcp.json` | Must exist at project root with biblio-tools registered. Ships with the repository. |
 
-**All 13 supported AIs have MCP support.** Each AI's MCP configuration format differs — see the per-AI sections below for details. For most AIs, the biblio-tools server is pre-configured in a project-scoped config file that ships with the repository. The only exception is GitHub Copilot CLI, which requires a one-time manual config step (see its section below).
+**Both supported AIs have MCP support.** Claude reads `.mcp.json`; Codex CLI and the Codex IDE extension use the project-local Codex plugin. Both ship with the repository, so no manual MCP setup is needed. The Antigravity CLI stub has no MCP configuration.
 
-At startup, an AI with biblio-tools exposed should verify live tool availability in the current session before using shell/script fallbacks. If expected Biblio Tools are missing, it should report `BIBLIO_TOOLS_NOT_AVAILABLE` first, then diagnose using the product's normal local tools. This live check is deliberately per-AI: tool namespaces differ by product, so Codex's namespace must not be required of Claude, Gemini, Copilot, or any other AI.
+At startup, an AI with biblio-tools exposed should verify live tool availability in the current session before using shell/script fallbacks. If expected Biblio Tools are missing, it should report `BIBLIO_TOOLS_NOT_AVAILABLE` first, then diagnose using the product's normal local tools. This live check is deliberately per-AI: tool namespaces differ by product, so Codex's namespace must not be required of Claude.
 
 **Tools exposed (ten):**
 
@@ -93,7 +95,7 @@ Check it without making changes:
 python workflows/biblio-tools/scripts/setup.py --check
 ```
 
-The root `requirements.txt` includes every workflow-specific package manifest. Dependency-bearing workflow entry points automatically switch into `.venv`, so their normal commands work unchanged for Claude, Codex, Gemini and every other supported AI. Global Python packages may still exist, but Book Dragon does not rely on them.
+The root `requirements.txt` includes every workflow-specific package manifest. Dependency-bearing workflow entry points automatically switch into `.venv`, so their normal commands work unchanged for Claude and Codex. Global Python packages may still exist, but Book Dragon does not rely on them.
 
 ## PDF wiki ingestion
 
@@ -111,9 +113,9 @@ Text-based PDFs work across all supported AIs, regardless of whether the AI prod
 
 ## Background scheduler
 
-A Python background scheduler (`workflows/session-search/scripts/scheduler.py`) runs `index.py` every hour to catch sessions that hooks may have missed and refresh the SQLite search index. It is started automatically at session startup (AGENTS.md step 6f) for all AIs except Claude (which uses its own MCP scheduled task instead).
+A Python background scheduler (`workflows/session-search/scripts/scheduler.py`) runs `index.py` every hour to catch sessions that hooks may have missed and refresh the SQLite search index. It is started automatically at session startup (AGENTS.md step 6f) for all AIs except Claude on the desktop app, which uses its own MCP scheduled task instead.
 
-The scheduler is PID-file-guarded - only one instance runs at a time. It auto-terminates after 4 hours of inactivity (no new sessions archived or indexed). It is especially important for AIs without session hooks (GitHub Copilot, OpenCode, Aider), where it is the primary archive-and-index mechanism.
+The scheduler is PID-file-guarded - only one instance runs at a time. It auto-terminates after 4 hours of inactivity (no new sessions archived or indexed).
 
 | Command | Description |
 |---|---|
@@ -145,170 +147,12 @@ The scheduler is PID-file-guarded - only one instance runs at a time. It auto-te
 - If MCP tools prompt for permission, check that the tool names in `.claude/settings.json` match the `mcp__biblio-tools__*` pattern.
 - If hooks prompt for permission, run `python workflows/settings-check/scripts/run.py` to identify uncovered commands.
 
-### Gemini CLI / Antigravity CLI
-
-> **Transition notice (June 2026):** Gemini CLI is being replaced by [Antigravity CLI](https://antigravity.google). Free and Pro users lose Gemini CLI access on **June 18, 2026**. Enterprise users retain Gemini CLI access. Antigravity CLI reads `GEMINI.md` and `AGENTS.md` unchanged — no wrapper file changes needed. Hooks use the same JSON format. MCP config has moved from inline in `settings.json` to dedicated `mcp_config.json` files (workspace: `.agents/mcp_config.json`, global: `~/.gemini/antigravity-cli/mcp_config.json`) — this migration is pending.
->
-> Google also launched **Antigravity 2.0** (desktop app), **Antigravity IDE**, and **Antigravity SDK** alongside the CLI. These may also work with Book Dragon — research pending.
-
-| Item | Detail |
-|---|---|
-| Wrapper file | `GEMINI.md` (shared by Gemini CLI and Antigravity CLI) |
-| AGENTS.md loading | Import — `@AGENTS.md` on line 3 of `GEMINI.md` |
-| MCP support | Yes — Gemini CLI: pre-configured in `.gemini/settings.json`. Antigravity CLI: pending migration to `.agents/mcp_config.json`. |
-| Config files | Gemini CLI: `.gemini/settings.json` (context files, MCP servers, and hooks). Antigravity CLI: `~/.gemini/antigravity-cli/` (global config). |
-| Session hooks | Pre-configured — SessionEnd event in `.gemini/settings.json`. Hook format is unchanged in Antigravity CLI. |
-| Session transcripts | Gemini CLI: `~/.gemini/tmp/<project_hash>/chats/*.jsonl`. Antigravity CLI: `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`. Adapter: `gemini-cli` (checks both locations). |
-| AI identity | `Gemini CLI` |
-
-**Setup steps (Gemini CLI):**
-1. Ensure Python 3.14+ is installed.
-2. Run the canonical project setup command.
-3. Install and configure Gemini CLI per Google's documentation.
-4. Open the project. Gemini reads `GEMINI.md` which imports `AGENTS.md` via `@AGENTS.md`.
-5. The biblio-tools MCP server is pre-configured in `.gemini/settings.json` — no additional MCP setup needed.
-6. The first session triggers first-run initialisation.
-
-**Setup steps (Antigravity CLI):**
-1. Ensure Python 3.14+ is installed.
-2. Install Antigravity CLI from [antigravity.google](https://antigravity.google).
-3. Open the project. Antigravity CLI reads `GEMINI.md` and `AGENTS.md` automatically.
-4. MCP setup: pending — `.agents/mcp_config.json` config file needs to be created. See transition notice above.
-
-**MCP config location:** Gemini CLI: `.gemini/settings.json` (project-scoped, ships with the repository). Antigravity CLI: `.agents/mcp_config.json` (workspace-scoped) and `~/.gemini/antigravity-cli/mcp_config.json` (global). Migration from inline `settings.json` to dedicated `mcp_config.json` is pending.
-
-Running `verify.py --ai "Antigravity CLI"` currently returns a deliberate failure explaining this pending migration. This prevents Antigravity from being reported as ready before its native configuration and live transcript format have been verified.
-
-### GitHub Copilot
-
-| Item | Detail |
-|---|---|
-| Wrapper file | `.github/copilot-instructions.md` |
-| AGENTS.md loading | Native — Copilot reads `AGENTS.md` natively (since August 2025) |
-| MCP support | Yes — requires one-time manual config |
-| Config files | None in the repository (MCP config is user-scoped) |
-| Session hooks | None — no hook events available. Relies on background scheduler for session archiving. |
-| Session transcripts | `~/.copilot/session-state/<uuid>/events.jsonl` — adapter: `copilot` |
-| AI identity | `GitHub Copilot` |
-
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Run the canonical project setup command.
-3. Install the GitHub Copilot extension in VS Code or JetBrains (requires a Copilot subscription).
-4. Open the project. Copilot reads `.github/copilot-instructions.md` and `AGENTS.md` automatically.
-5. **MCP setup (one-time):** Add the biblio-tools server to your Copilot CLI config. Run `/mcp add` in the Copilot CLI, or manually add the following to `~/.copilot/mcp-config.json`:
-   ```json
-   {
-     "mcpServers": {
-       "biblio-tools": {
-         "command": "python",
-           "args": [
-             "workflows/biblio-tools/scripts/launch.py",
-             "workflows/biblio-tools/scripts/server.py"
-           ]
-       }
-     }
-   }
-   ```
-   In VS Code, Copilot also reads `.mcp.json` (which ships with the repository), so MCP may work without additional config in the IDE.
-
-**Note:** Copilot CLI's MCP config is stored at `~/.copilot/mcp-config.json` (user home), so it cannot be shipped in the repository. The VS Code extension reads `.mcp.json` at the project root, which is pre-configured.
-
-**Model selection:** Copilot supports 23+ models from OpenAI, Anthropic, Google,
-and Microsoft. The user selects the model via the model picker, or Copilot's
-auto-selection chooses one based on task complexity. Model choice does not affect
-which instruction files are loaded — `AGENTS.md` and `.github/copilot-instructions.md`
-apply regardless of model. However, instruction-following quality may vary between
-models. For best results with Book Dragon's complex multi-step procedures, use a
-high-capability model (Claude Opus, GPT-5.4+, or Gemini 3.1 Pro).
-
-**Known issue — CLAUDE.md loading:** GitHub's documentation is ambiguous about whether Copilot loads `CLAUDE.md` only when a Claude model is active, or always regardless of model. If loaded unconditionally, non-Claude models would receive Claude-specific instructions (settings.json paths, session-search hooks) that do not apply to them. This has not caused problems in practice but may warrant testing if unexpected behaviour is observed.
-
-### Cursor
-
-| Item | Detail |
-|---|---|
-| Wrapper file | `.cursor/rules/project.mdc` |
-| AGENTS.md loading | Native — Cursor reads `AGENTS.md` alongside rule files |
-| MCP support | Yes |
-| Config files | `.cursor/hooks.json` (session hooks) |
-| Session hooks | Pre-configured — sessionEnd event in `.cursor/hooks.json` |
-| Session transcripts | `~/.cursor/projects/*/agent-transcripts/*.jsonl` — adapter: `cursor` |
-| AI identity | `Cursor` |
-
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Open the project in Cursor. It reads `.cursor/rules/project.mdc` and `AGENTS.md` automatically.
-3. For MCP: configure the biblio-tools server in Cursor's MCP settings (see Cursor documentation for MCP server registration).
-
-**Note:** Cursor rule files should stay under 200 words each (token budget recommendation).
-
-### Windsurf / Devin Desktop
-
-| Item | Detail |
-|---|---|
-| Wrapper files | `.windsurf/rules/project.md` and `.devin/rules/project.md` (both exist) |
-| AGENTS.md loading | Native |
-| MCP support | Yes |
-| Config files | `.windsurf/hooks.json` (session hooks) |
-| Session hooks | Pre-configured — post_cascade_response event in `.windsurf/hooks.json`. Fires per-response (no session-end event available); archive.py is idempotent so repeated calls are safe. |
-| Session transcripts | No documented local transcript storage. Sessions may be cloud-only. No adapter — relies on hooks and background scheduler. |
-| AI identity | `Windsurf` or `Devin Desktop` (depending on which product is running) |
-
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Open the project. The AI reads its rule file and `AGENTS.md` automatically.
-3. For MCP: configure in the product's MCP settings.
-
-**Note:** Windsurf was acquired by Cognition and rebranded to Devin Desktop in June 2026. Both directories exist with cross-references. `.devin/rules/` takes precedence if both are present.
-
-### Cline
-
-| Item | Detail |
-|---|---|
-| Wrapper file | `.clinerules/00-project.md` |
-| AGENTS.md loading | Manual — Cline does **not** auto-load `AGENTS.md` (support in development). The wrapper file contains an explicit instruction to read it. |
-| MCP support | Yes |
-| Config files | `.clinerules/hooks/TaskComplete` (session hook script) |
-| Session hooks | Pre-configured — TaskComplete event via executable script in `.clinerules/hooks/TaskComplete` |
-| Session transcripts | `%APPDATA%/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/<id>/api_conversation_history.json` — adapter: `cline` |
-| AI identity | `Cline` |
-
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Install the Cline extension in VS Code.
-3. Open the project. Cline reads `.clinerules/00-project.md` which instructs it to read `AGENTS.md`.
-4. For MCP: configure in Cline's MCP settings.
-
-**Important:** Cline is the only supported AI that does not auto-load `AGENTS.md`. The wrapper file has a bold "CRITICAL — Read AGENTS.md first" section to ensure it is read manually. When native support is added, the wrapper will be simplified.
-
-### Aider
-
-| Item | Detail |
-|---|---|
-| Wrapper file | `.aider.conf.yml` (config file, not an instruction file) |
-| AGENTS.md loading | Config — `.aider.conf.yml` lists `AGENTS.md` in the `read` section |
-| MCP support | Yes — pre-configured in `.aider.conf.yml` |
-| Config files | None beyond `.aider.conf.yml` |
-| Session hooks | None — no hook events available. Relies on background scheduler for session archiving. |
-| Session transcripts | None — Aider uses Git commits as the session record. No local transcript files are stored. No adapter. |
-| AI identity | `Aider` |
-
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Run the canonical project setup command.
-3. Install Aider per its documentation.
-4. Open the project. Aider reads `.aider.conf.yml` which loads `AGENTS.md` into context.
-5. The biblio-tools MCP server is pre-configured in `.aider.conf.yml` under `mcp-server` — no additional MCP setup needed.
-
-**Note:** Aider has no wrapper/instruction file concept. The `.aider.conf.yml` is a configuration file that ensures `AGENTS.md` is loaded and the biblio-tools MCP server is registered. MCP tools are offered to whatever model the session uses (assuming tool-call support).
-
 ### Codex CLI / Codex Desktop
 
 | Item | Detail |
 |---|---|
 | Wrapper file | None needed |
-| AGENTS.md loading | Native - Codex reads `AGENTS.md` by default |
+| AGENTS.md loading | Native - Codex reads `AGENTS.md` by default, up to `project_doc_max_bytes`, which `.codex/config.toml` raises so the whole file loads |
 | MCP support | Codex CLI and the Codex IDE extension: yes - pre-configured in `.codex/config.toml`. Codex Desktop: local Biblio MCP tools are not currently exposed in-session. |
 | Config files | `.codex/config.toml` (MCP server registration and hooks) |
 | Session hooks | Pre-configured - Stop event in `.codex/config.toml` runs `index.py` so completed sessions are archived and made searchable. |
@@ -338,33 +182,44 @@ The check also compares Codex's list with the hooks `.codex/config.toml` defines
 
 **Codex hook output.** A trusted hook can still fail on every run: Codex reports a SessionStart or Stop hook as failed unless it prints the JSON Codex documents for that event. The project's SessionStart hook runs `run.py --reinject --ai codex` and its Stop hook runs `index.py --codex-stop-hook`, the modes that print it. Setup verification's "Codex hook output" check confirms both commands name those modes and that each mode's output is what Codex accepts; it runs the scripts in those modes, not the launcher lines themselves.
 
-### OpenCode
+### Antigravity CLI (stub, not supported)
+
+Antigravity CLI is kept only as a placeholder, in case Book Dragon support for it is built later. It has not been built out or tested.
 
 | Item | Detail |
 |---|---|
-| Wrapper file | None needed |
-| AGENTS.md loading | Native — OpenCode reads `AGENTS.md` by default |
-| MCP support | Yes — pre-configured in `opencode.json` |
-| Config files | `opencode.json` (MCP server registration) |
-| Session hooks | None — OpenCode supports only plugin hooks (not session lifecycle events). Relies on background scheduler for session archiving. |
-| Session transcripts | `~/.local/share/opencode/opencode.db` (SQLite) — adapter: `opencode`. Custom path via `OPENCODE_DATA_DIR`. |
-| AI identity | `OpenCode` |
+| Wrapper file | `GEMINI.md` (a stub that imports `AGENTS.md` and says it is unsupported) |
+| AGENTS.md loading | Import - `@AGENTS.md` in `GEMINI.md`; Antigravity CLI is reported to read `GEMINI.md` and `AGENTS.md`, not verified here |
+| MCP support | None configured. Antigravity keeps MCP config in `.agents/mcp_config.json` (workspace) or `~/.gemini/antigravity-cli/mcp_config.json` (global); neither exists for this project. |
+| Session hooks | None configured |
+| Session transcripts | `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` - adapter: `gemini-cli`, kept registered for this stub |
+| AI identity | `Antigravity CLI` |
 
-**Setup steps:**
-1. Ensure Python 3.14+ is installed.
-2. Run the canonical project setup command.
-3. Install OpenCode per its documentation.
-4. Open the project. OpenCode reads `AGENTS.md` automatically — no wrapper file needed.
-5. The biblio-tools MCP server is pre-configured in `opencode.json` using OpenCode's local command-array format — no additional MCP setup needed.
+Running `verify.py --ai "Antigravity CLI"` skips the MCP checks and reports an "MCP integration" warning saying the stub is not built, so Antigravity is never reported as fully configured before its configuration and transcript format have been built and verified. Everything in the table above comes from notes written in June 2026 and has not been checked against a current Antigravity install; in particular, whether the `gemini-cli` session adapter still matches Antigravity's transcripts is unverified, which is why session-search discovery does not list Antigravity as already covered. Building it out would mean: researching how Antigravity currently works, looking for transcripts by hand in `~/.gemini/antigravity/brain/` (the location the notes give) and checking the adapter against what is there, since `python workflows/session-search/scripts/discover.py antigravity` only searches folders named after the AI (such as `~/.antigravity`) and never looks inside `~/.gemini/`, so on its own it can report no transcripts when they exist, creating its MCP config, confirming what it actually loads, adding a rule-hooks adapter if it supports hooks, and replacing the `readiness_blocker` entry in `verify.py` with real MCP checks.
 
-**Note:** Project-scoped `opencode.json` has the highest precedence among OpenCode config files. It merges with (rather than replacing) global config at `~/.config/opencode/opencode.json`.
+## Retired AIs
+
+On 2026-12-03 Book Dragon narrowed its supported AIs to Claude and Codex. The following were retired. Their wrapper and configuration files were archived rather than deleted. To restore one: move its files back to their former paths; if it has an archived session adapter (column three), move that back into `workflows/session-search/scripts/adapters/`, register it in `_registry.py` and `discover.py`'s `KNOWN_SOURCES`, and run `index.py --rebuild`; then re-add the AI to `verify.py` and this file. Each archive folder's CONTEXT.md lists the steps for that AI.
+
+| AI | Archived configuration | Session adapter |
+|---|---|---|
+| Gemini CLI | `archived/gemini-cli/` (`.gemini/settings.json`, and the former root `GEMINI.md`, which now holds the Antigravity stub) | `gemini-cli`, still registered for the Antigravity stub |
+| GitHub Copilot | `archived/copilot/` (`.github/copilot-instructions.md`) | `workflows/session-search/archived/copilot.py` |
+| Cursor | `archived/cursor/` (`.cursor/rules/project.mdc`, `.cursor/hooks.json`) | `workflows/session-search/archived/cursor.py` |
+| Windsurf | `archived/windsurf/` (`.windsurf/rules/project.md`, `.windsurf/hooks.json`) | None (no local transcripts) |
+| Devin Desktop | `archived/devin/` (`.devin/rules/project.md`) | None (no local transcripts) |
+| Cline | `archived/cline/` (`.clinerules/00-project.md`, `.clinerules/hooks/TaskComplete`) | `workflows/session-search/archived/cline.py` |
+| Aider | `archived/aider/` (`.aider.conf.yml`) | None (Aider keeps no transcripts) |
+| OpenCode | `archived/opencode/` (`opencode.json`) | `workflows/session-search/archived/opencode.py` |
+
+Sessions from these AIs that were archived before retirement remain searchable: the session-search index is rebuilt from its own archive, not from the adapters.
 
 ## Adding a new AI
 
 When a new AI tool becomes available and you want to add it to this project, follow these steps in order:
 
-1. **Research** — read the AI's official documentation. Determine: where it looks for instruction files (path and format), whether it reads `AGENTS.md` natively, whether it supports MCP, and where it stores session files locally.
-2. **Create the wrapper file** — if the AI needs one, create it in the location the AI expects. Use the existing wrappers as reference (e.g. `CLAUDE.md`, `.cursor/rules/project.mdc`). The wrapper must import or point to `AGENTS.md` for the full rules and add only AI-specific details. Include the `AI_IDENTITY` line for session startup.
+1. **Research:** read the AI's official documentation. Determine: where it looks for instruction files (path and format), whether it reads `AGENTS.md` natively and how much of it, whether it supports MCP and hooks, and where it stores session files locally.
+2. **Create the wrapper file:** if the AI needs one, create it in the location the AI expects. Use `CLAUDE.md` as the reference, and the archived wrappers in `archived/` as examples of other formats. The wrapper must import or point to `AGENTS.md` for the full rules and add only AI-specific details. Include the `AI_IDENTITY` line for session startup.
 3. **Update `verify.py`** — add an entry to the `AI_REQUIREMENTS` mapping in `workflows/biblio-tools/scripts/verify.py` with the wrapper path, MCP support flag, config file paths, and AGENTS.md loading method.
 4. **Add a per-AI section to this file** — follow the format of the existing sections: a requirements table, setup steps, and any troubleshooting notes.
 5. **Verify** — run `python workflows/biblio-tools/scripts/verify.py --ai "New AI Name"` to confirm all checks pass.

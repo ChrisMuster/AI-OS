@@ -9,8 +9,9 @@ Each adapter module exposes:
   - ``root_from_event(event) -> str | None`` - the AI's project-root channel,
     if it carries one in the payload (used by the runtime root resolver).
 
-Phase 1 ships Claude Code and Codex. Further adapters (Cursor, Gemini,
-Windsurf/Devin, Copilot, Cline, OpenCode) are Phase 2+, added on demand.
+Claude Code and Codex are the AIs Book Dragon supports, and both have an
+adapter. Antigravity CLI is kept only as an untested stub and has none; one
+would be added here if Antigravity support is ever built out.
 """
 
 from . import claude as _claude

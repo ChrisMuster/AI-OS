@@ -2,7 +2,7 @@
 # Book Dragon universal git pre-commit hook (rule B3 layer 2 - personal data).
 #
 # AI-agnostic safety net: fires at commit time no matter who staged the change
-# (any AI, or a manual commit), and is the sole preventive layer Aider gets.
+# (any AI, or a manual commit), so it covers a commit no AI hook sees.
 # The detection logic lives in the workflow (one source of truth, reused from
 # personal-data-guard); this shim is only the entry point.
 #

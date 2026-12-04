@@ -25,8 +25,7 @@ WORKFLOW_DIR = SCRIPT_DIR.parent
 
 # Sources already handled by existing adapters
 KNOWN_SOURCES = {
-    'claude-code', 'cowork', 'codex', 'copilot', 'gemini-cli',
-    'opencode', 'cursor', 'cline',
+    'claude-code', 'cowork', 'codex', 'gemini-cli',
 }
 
 # Common Windows locations to inspect, parametrised by AI name

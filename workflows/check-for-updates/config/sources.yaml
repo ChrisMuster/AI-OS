@@ -100,19 +100,10 @@ landscape:
       query: "Anthropic Claude Code CLI deprecated renamed replaced status 2026"
     - name: Codex CLI
       query: "OpenAI Codex CLI deprecated renamed replaced status 2026"
-    - name: Gemini CLI / Antigravity
-      query: "Google Gemini CLI Antigravity rename deprecated replaced status 2026"
-      aliases:
-        - Antigravity
-    - name: Cursor
-      query: "Cursor AI code editor deprecated renamed replaced status 2026"
-    - name: Windsurf / Devin
-      query: "Windsurf AI editor Devin Cognition rename deprecated status 2026"
-      aliases:
-        - Devin
-    - name: GitHub Copilot
-      query: "GitHub Copilot CLI deprecated renamed replaced status 2026"
-    - name: Cline
-      query: "Cline AI coding assistant deprecated renamed replaced status 2026"
-    - name: Aider
-      query: "Aider AI pair programming tool deprecated renamed replaced status 2026"
+    # Antigravity is watched because Book Dragon keeps a stub for it. The other
+    # AIs once watched here (Cursor, Windsurf/Devin, Copilot, Cline, Aider) were
+    # retired from the project on 2026-12-03. Gemini CLI is deliberately not an
+    # alias: every alias mention counts as a signal, and articles naming
+    # Antigravity's predecessor would raise false Antigravity alerts.
+    - name: Antigravity
+      query: "Google Antigravity CLI rename deprecated replaced status 2026"

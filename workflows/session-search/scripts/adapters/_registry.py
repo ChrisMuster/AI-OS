@@ -9,24 +9,20 @@ Maps source labels to adapter instances. When adding a new AI source:
 """
 
 from .claude_code import ClaudeCodeAdapter
-from .cline import ClineAdapter
 from .codex import CodexAdapter
-from .copilot import CopilotAdapter
 from .cowork import CoworkAdapter
-from .cursor import CursorAdapter
 from .gemini_cli import GeminiCliAdapter
-from .opencode import OpenCodeAdapter
 
-# Registry: source label → adapter instance
+# Registry: source label → adapter instance. Book Dragon supports Claude and
+# Codex; gemini-cli stays for the Antigravity CLI stub, which shares it. The
+# copilot, cursor, cline and opencode adapters were retired to
+# workflows/session-search/archived/; their sessions already archived stay
+# searchable, since index.py rebuilds from data/archive, not from adapters.
 REGISTRY: dict = {
     'claude-code':  ClaudeCodeAdapter(),
     'cowork':       CoworkAdapter(),
     'codex':        CodexAdapter(),
-    'copilot':      CopilotAdapter(),
     'gemini-cli':   GeminiCliAdapter(),
-    'opencode':     OpenCodeAdapter(),
-    'cursor':       CursorAdapter(),
-    'cline':        ClineAdapter(),
 }
 
 

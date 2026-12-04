@@ -7,9 +7,9 @@ Returns structured results: each check gets PASS, FAIL, or WARN status.
 
 Usage:
   python workflows/biblio-tools/scripts/verify.py --ai "Claude Code"
-  python workflows/biblio-tools/scripts/verify.py --ai "Gemini CLI" --json
+  python workflows/biblio-tools/scripts/verify.py --ai "Codex CLI" --json
   python workflows/biblio-tools/scripts/verify.py --list
-  python workflows/biblio-tools/scripts/verify.py --ai "Cursor" --dry-run
+  python workflows/biblio-tools/scripts/verify.py --ai "Codex Desktop" --dry-run
 
 Standard library only (no MCP dependency), so it runs before the project
 environment exists. The project's Python floor is PYTHON_FLOOR below.
@@ -47,7 +47,12 @@ PYTHON_FLOOR = (3, 14)
 # wrapper:      path to the AI's wrapper/instruction file (relative to project root)
 # mcp_support:  whether the AI supports MCP (and should have .mcp.json configured)
 # config_files: additional config files the AI needs (relative to project root)
-# agents_md:    how the AI loads AGENTS.md — "native", "import", or "manual"
+# agents_md:    how the AI loads AGENTS.md: "native" or "import"
+#
+# Supported: Claude and Codex. Antigravity CLI is a stub; its readiness_blocker
+# replaces the MCP checks with a not-built WARN.
+# Retired AIs (Gemini CLI, Copilot, Cursor, Windsurf, Devin, Cline, Aider,
+# OpenCode) were removed on 2026-12-03; their config files are in archived/.
 
 AI_REQUIREMENTS: dict = {
     "Claude Code": {
@@ -64,13 +69,8 @@ AI_REQUIREMENTS: dict = {
         "agents_md": "native",
         "mcp_config": ("mcp-json", ".mcp.json"),
     },
-    "Gemini CLI": {
-        "wrapper": "GEMINI.md",
-        "mcp_support": True,
-        "config_files": [".gemini/settings.json"],
-        "agents_md": "import",
-        "mcp_config": ("gemini-json", ".gemini/settings.json"),
-    },
+    # Stub only: kept as a placeholder, not built out or tested, so
+    # readiness_blocker reports it as not built until it is.
     "Antigravity CLI": {
         "wrapper": "GEMINI.md",
         "mcp_support": False,
@@ -79,50 +79,8 @@ AI_REQUIREMENTS: dict = {
         "readiness_blocker": (
             "Antigravity MCP migration is not implemented or live-verified. "
             "The expected workspace config is .agents/mcp_config.json; see "
-            "the transition notice in AGENT-SETUP.md."
+            "the Antigravity CLI stub section in AGENT-SETUP.md."
         ),
-    },
-    "GitHub Copilot": {
-        "wrapper": ".github/copilot-instructions.md",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "native",
-        "mcp_config": ("mcp-json", ".mcp.json"),
-    },
-    "Cursor": {
-        "wrapper": ".cursor/rules/project.mdc",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "native",
-        "mcp_config": ("mcp-json", ".mcp.json"),
-    },
-    "Windsurf": {
-        "wrapper": ".windsurf/rules/project.md",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "native",
-        "mcp_config": ("mcp-json", ".mcp.json"),
-    },
-    "Devin Desktop": {
-        "wrapper": ".devin/rules/project.md",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "native",
-        "mcp_config": ("mcp-json", ".mcp.json"),
-    },
-    "Cline": {
-        "wrapper": ".clinerules/00-project.md",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "manual",
-        "mcp_config": ("mcp-json", ".mcp.json"),
-    },
-    "Aider": {
-        "wrapper": ".aider.conf.yml",
-        "mcp_support": True,
-        "config_files": [],
-        "agents_md": "config",
-        "mcp_config": ("aider-yaml", ".aider.conf.yml"),
     },
     "Codex CLI": {
         "wrapper": None,
@@ -137,13 +95,6 @@ AI_REQUIREMENTS: dict = {
         "config_files": [".codex/config.toml"],
         "agents_md": "native",
         "mcp_config": ("codex-toml", ".codex/config.toml"),
-    },
-    "OpenCode": {
-        "wrapper": None,
-        "mcp_support": True,
-        "config_files": ["opencode.json"],
-        "agents_md": "native",
-        "mcp_config": ("opencode-json", "opencode.json"),
     },
 }
 
@@ -216,37 +167,6 @@ def _load_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _parse_aider_command(path: Path) -> tuple[str, list[str]]:
-    """Extract the biblio-tools command from the checked-in Aider config."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    in_server = False
-    in_args = False
-    command = None
-    args = []
-
-    for raw_line in lines:
-        stripped = raw_line.strip()
-        if stripped == "- name: biblio-tools":
-            in_server = True
-            in_args = False
-            continue
-        if in_server and stripped.startswith("- name:"):
-            break
-        if not in_server:
-            continue
-        if stripped.startswith("command:"):
-            command = stripped.split(":", 1)[1].strip()
-            in_args = False
-        elif stripped == "args:":
-            in_args = True
-        elif in_args and stripped.startswith("- "):
-            args.append(stripped[2:].strip())
-
-    if not command:
-        raise ValueError("biblio-tools command not found")
-    return command, args
-
-
 def load_mcp_command(config_kind: str, config_path: str) -> tuple[str, list[str], Path]:
     """Read the selected AI's native config and return its stdio command."""
     path = PROJECT_ROOT / config_path
@@ -254,20 +174,12 @@ def load_mcp_command(config_kind: str, config_path: str) -> tuple[str, list[str]
         raise FileNotFoundError(f"{config_path} not found")
     cwd = PROJECT_ROOT
 
-    if config_kind in {"mcp-json", "gemini-json"}:
+    if config_kind == "mcp-json":
         server = _load_json(path).get("mcpServers", {}).get("biblio-tools")
         if not isinstance(server, dict):
             raise ValueError("biblio-tools is not registered under mcpServers")
         command = server.get("command")
         args = server.get("args", [])
-    elif config_kind == "opencode-json":
-        server = _load_json(path).get("mcp", {}).get("biblio-tools")
-        if not isinstance(server, dict):
-            raise ValueError("biblio-tools is not registered under mcp")
-        command_parts = server.get("command")
-        if not isinstance(command_parts, list) or not command_parts:
-            raise ValueError("OpenCode local command must be a non-empty array")
-        command, *args = command_parts
     elif config_kind == "codex-toml":
         try:
             import tomllib
@@ -287,8 +199,6 @@ def load_mcp_command(config_kind: str, config_path: str) -> tuple[str, list[str]
                 raise ValueError("MCP cwd must be a non-empty string")
             cwd_path = Path(configured_cwd)
             cwd = cwd_path if cwd_path.is_absolute() else (path.parent / cwd_path).resolve()
-    elif config_kind == "aider-yaml":
-        command, args = _parse_aider_command(path)
     else:
         raise ValueError(f"Unsupported MCP config kind: {config_kind}")
 
@@ -1390,7 +1300,7 @@ def main() -> None:
     parser.add_argument(
         "--ai",
         metavar="NAME",
-        help='AI to verify setup for (e.g. "Claude Code", "Gemini CLI")',
+        help='AI to verify setup for (e.g. "Claude Code", "Codex CLI")',
     )
     parser.add_argument(
         "--list",

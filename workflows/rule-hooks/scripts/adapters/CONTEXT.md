@@ -1,6 +1,6 @@
 # Rule Hooks - Adapters
 
-**Last modified:** 2026-07-01
+**Last modified:** 2026-12-03
 
 ## Purpose
 The only AI-specific code in the evaluator. Each adapter turns one AI's raw hook payload into a normalised `Context`, exposes that AI's project-root channel, and renders a block in that AI's block contract. One source of truth per rule; the per-AI glue (input shapes and output contracts differ) lives here.
@@ -24,8 +24,9 @@ N/A. Adapter modules consumed by `run.py`.
 
 ## Known Issues
 - The Codex adapter has been corrected against the live Codex hook docs and local smoke test evidence: `continue:false` is not supported for PreToolUse and causes Codex to continue, so blocks must use `hookSpecificOutput.permissionDecision="deny"`. Codex live blocking is confirmed for A7 on shell redirect, apply_patch, and cp writes to `.env.hooktest`.
-- Phase 1 ships Claude and Codex only; further adapters (Cursor, Gemini, Windsurf/Devin, Copilot, Cline, OpenCode) are added on demand in Phase 2+.
+- Claude and Codex are the AIs Book Dragon supports, and both have an adapter. Antigravity CLI is an untested stub with no adapter; one would be added here if its support is built out.
 
 ## Revision History
 - 2026-06-30 - Initial creation: Claude and Codex adapters plus the registry.
 - 2026-07-01 - Corrected the Codex adapter after live verification failed: parse apply_patch bodies from `tool_input.command` and emit the supported `hookSpecificOutput.permissionDecision="deny"` block contract instead of the unsupported `continue:false` field. Confirmed live A7 blocks for shell redirect, apply_patch, and cp writes to `.env.hooktest`.
+- 2026-12-03 - The project now supports Claude and Codex only, with Antigravity CLI as a stub; the planned Phase 2+ adapters for the retired AIs (Cursor, Gemini CLI, Windsurf/Devin, Copilot, Cline, OpenCode) are dropped. `__init__.py`'s docstring and Known Issues updated; no code changed.

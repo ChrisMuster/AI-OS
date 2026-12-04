@@ -1,6 +1,6 @@
 # Biblio Tools
 
-**Last modified:** 2026-12-01
+**Last modified:** 2026-12-03
 
 ## Purpose
 Provides Book Dragon's canonical Python runtime, setup verification, cross-platform workflow launcher, and MCP (Model Context Protocol) server. The same project commands work for every AI; MCP-capable clients additionally receive typed tools, while other clients run the underlying scripts directly.
@@ -49,8 +49,7 @@ Each tool returns structured output: success status, stdout, stderr, and return 
 - Codex raw `mcp_servers` registration can appear in `codex mcp list` while failing to expose tools to agents. Codex now uses the project-local `biblio_tools` plugin-backed MCP server; existing sessions must be restarted before that tool palette is available.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-12-01.
-- 2026-06-24 - Fixed Codex project-config path handling: `.codex/config.toml` now launches Biblio Tools from the project root, and verify.py validates the same configured cwd.
+Earlier history archived to LOG.md on 2026-12-03.
 - 2026-06-25 - Added the Codex plugin-backed Biblio Tools route and updated setup verification to check the enabled `biblio_tools` registry entry.
 - 2026-07-10 - Task 3 hygiene sweep: moved the concluded CODEX-MCP-AVAILABILITY-PLAN.md investigation notes into a new `archived/` subdirectory (was loose in the workflow root), per the archive-plans-on-completion rule. No behaviour change.
 - 2026-09-23 - Project Python floor raised from 3.9 to 3.13. The 3.9 floor was already unreachable: `truststore` (web-research) needs 3.10+ with no version marker, so setup on 3.9 could not install. `requirements.txt` drops the `python_version` marker on `mcp`, which becomes an ordinary required dependency; the Dependencies line and the Known Issues entry describing a 3.9 degraded mode were replaced by one recording where the floor is held and why verify.py now warns above it.
@@ -64,3 +63,4 @@ Earlier history archived to LOG.md on 2026-12-01.
 - 2026-11-29 - Project Python floor raised from 3.13 to 3.14 (the Python 3.14 move, decision D2): `PYTHON_FLOOR` in verify.py and setup.py and web-research's `--check` gate now say 3.14. Known Issues updated; the oldest Revision History entry was archived to LOG.md.
 - 2026-12-01 - Removed the MCP server's four-hour idle shutdown because it closed live Codex sessions. The server still exits on launcher death. Added a watchdog regression test; tests/ Contents updated and the oldest Revision History entry archived to LOG.md.
 - 2026-12-01 - Added a real client-disconnect lifecycle check and two unit controls after Claude R1, covering the transport end-of-file path alongside launcher death. Updated the tests/ Contents line; the oldest Revision History entry was archived to LOG.md.
+- 2026-12-03 - Setup verification now knows only the supported AIs (Claude Code, Claude Cowork, Codex CLI, Codex Desktop) and the Antigravity CLI stub, which reports a not-built warning; the eight retired AIs and their MCP config readers were removed from verify.py. Detail in `scripts/`.
