@@ -6,20 +6,20 @@
 A personal archive of notable conversations with Biblio, saved by choice when a discussion is worth keeping. Each file is a summarised record of ideas explored, decisions made, and threads left open.
 
 ## Contents
-Saved conversation files, named `YYYY-MM-DD-topic-slug.md`. Each file follows the standard conversation format: date, topic, summary, and open threads. Individual files are not listed here as they are personal content.
+Saved conversation and working-result files, named `YYYY-MM-DD-topic-slug.md`. Selected working results also have a same-name PDF for reading and sharing. Each file records its date, topic, findings and open validation questions. Individual files are not listed here as they are personal content.
 
 ## Inputs
 User decision to save a conversation. User provides or approves a title before the file is written.
 
 ## Outputs
-One markdown file per saved conversation, written to this directory.
+One markdown file per saved conversation or working result, with a same-name PDF when requested, written to this directory.
 
 ## Steps
 N/A — not a workflow directory. Saving is triggered on demand during any session:
 1. User requests save.
 2. Biblio proposes a title; user confirms or changes it.
 3. Biblio summarises the conversation (or saves verbatim if short).
-4. File is written to `conversations/` using the naming convention `YYYY-MM-DD-topic-slug.md`.
+4. File is written to `conversations/` using the naming convention `YYYY-MM-DD-topic-slug.md`; export a same-name PDF when requested.
 5. Append `conversations/LOG.md` with a completion entry.
 
 ## Dependencies
@@ -35,3 +35,4 @@ N/A — not a workflow directory. Saving is triggered on demand during any sessi
 - 2026-11-30 - Saved the Turningstone AI Niche Finder discussion as a personal conversation handoff; the archive format and naming convention remain the same.
 - 2026-11-30 - Added the remaining identified source links and a direct local skill link to the Niche Finder handoff.
 - 2026-12-04 - Updated the Niche Finder handoff with its relocated local skill, neighbouring MVO Builder workflow and the planned mortgage-broker comparison.
+- 2026-12-04 - Saved separate roofing, estate-agency and mortgage-broker Niche Finder/MVO working results as markdown and PDF, and linked them from the earlier conversation handoff.
