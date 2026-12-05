@@ -15,7 +15,9 @@ stop reason from structured fields alone, never from finding titles or prose:
             synthesiser is in the builder's place: its revision reply carries an
             ``actions`` list read by ``parse_plan_actions``, each ``fixed`` or
             ``declined-merits``; ``declined-scope`` has no meaning before a build.
-  reviewer  its structured reply (``REVIEW_SCHEMA``) marks a finding that raises an
+  reviewer  its structured reply also carries ``angles`` (``ANGLES``), one entry per
+            review angle, which ``take_angles`` checks and removes before the findings
+            are read. Its structured reply (``REVIEW_SCHEMA``) marks a finding that raises an
             earlier one again with ``reraises: <label>``; an empty ``reraises`` means
             the finding is new. A title holding a label, or a ``reraises`` naming a
             label the run has not issued, is a malformed reply. A ``reraises`` naming a
@@ -121,6 +123,55 @@ REVIEW_SCHEMA = {
 
 class ReplyError(Exception):
     """A builder or reviewer reply broke the loop-exit fields. The run ends ``error``."""
+
+
+# ------------------------------------------------------------ the review angles
+#
+# Every review reply (a run's build review and plan review, and a cross-review round)
+# carries an ``angles`` object beside its findings: one entry per angle below, each a
+# sentence on what the reviewer checked on that pass. The prompts tell the reviewer to
+# make one pass per angle in this order. The schema makes every entry required, so a
+# provider that enforces it cannot leave one out, and ``take_angles`` checks the same
+# whatever the provider did, refusing a blank entry too. The entries are the reviewer's
+# own account: they show an angle was reported, not how well it was checked.
+ANGLES = ("brief_and_intent", "correctness_and_edge_cases", "security_and_personal_data",
+          "project_rules", "references_and_documentation", "tests")
+ANGLES_SCHEMA = {"type": "object", "additionalProperties": False,
+                 "required": list(ANGLES),
+                 "properties": {name: {"type": "string"} for name in ANGLES}}
+
+
+def with_angles(schema):
+    """``schema`` (a review reply's, already a copy) with the required ``angles``."""
+    schema["required"] = list(schema["required"]) + ["angles"]
+    schema["properties"]["angles"] = json.loads(json.dumps(ANGLES_SCHEMA))
+    return schema
+
+
+def take_angles(reply):
+    """Check a review reply's ``angles`` and return ``(reply without it, angles)``, the
+    entries stripped and in ``ANGLES`` order. A reply that is not an object is returned
+    as given with None, for the caller's own check to refuse. A missing ``angles``, a
+    missing, unknown, non-text or blank entry raises ``ReplyError``, so a round whose
+    reviewer skipped an angle ends with no verdict and never counts as clean."""
+    if not isinstance(reply, dict):
+        return reply, None
+    reply = dict(reply)
+    angles = reply.pop("angles", None)
+    if not isinstance(angles, dict):
+        raise ReplyError("the reviewer's reply has no angles object")
+    missing = [name for name in ANGLES if name not in angles]
+    if missing:
+        raise ReplyError("the reviewer's angles leave out: " + ", ".join(missing))
+    unknown = sorted(str(name) for name in angles if name not in ANGLES)
+    if unknown:
+        raise ReplyError("the reviewer's angles name unknown angle(s): "
+                         + ", ".join(unknown))
+    blank = [name for name in ANGLES
+             if not isinstance(angles[name], str) or not angles[name].strip()]
+    if blank:
+        raise ReplyError("the reviewer's angles say nothing for: " + ", ".join(blank))
+    return reply, {name: angles[name].strip() for name in ANGLES}
 
 
 def label(round_no, number):

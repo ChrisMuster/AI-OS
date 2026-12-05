@@ -56,6 +56,8 @@ ID = "20261109-120000-ab12"
 ARROW = chr(0x2192)  # a character cp1252 cannot encode
 CREDITS = {"hasCredits": False, "unlimited": False, "balance": "0"}
 NOW = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
+# A compliant reviewer's ``angles``: every review angle with something said for it.
+ANGLES = dict.fromkeys(sr.ANGLES, "checked")
 
 
 def tar_of(files, links=()):
@@ -203,7 +205,7 @@ class FakeSession:
             raise limits.UsageLimitError(self.provider, "weekly limit")
         if self.role == settings_mod.JUDGE:
             return record(judge_reply(prompt), raw)
-        reply = {"summary": "s", "findings": [finding()]}
+        reply = {"summary": "s", "findings": [finding()], "angles": dict(ANGLES)}
         if self.role == "reviewer":
             listed = re.findall(r"^- (\S+)$", section(prompt, "THE CHANGED FILES",
                                                       "FILES THE ORCHESTRATOR"), re.M)
@@ -469,7 +471,8 @@ class SharedStepTests(unittest.TestCase):
 
     def test_positive_the_order_of_the_callbacks(self):
         session = Session(limits.CODEX, [{"summary": "s", "findings": [finding()],
-                                          "files_reviewed": ["a.py"]}])
+                                          "files_reviewed": ["a.py"],
+                                          "angles": dict(ANGLES)}])
         (_record, findings), order, state = self.run_step(session)
         self.assertEqual(order, ["before", "after"])
         self.assertEqual(len(findings), 1)
@@ -482,13 +485,15 @@ class SharedStepTests(unittest.TestCase):
 
     def test_rejection_a_missing_required_file_is_named(self):
         session = Session(limits.CODEX, [{"summary": "s", "findings": [],
-                                          "files_reviewed": ["a.py", "A-PLAN.md"]}])
+                                          "files_reviewed": ["a.py", "A-PLAN.md"],
+                                          "angles": dict(ANGLES)}])
         with self.assertRaisesRegex(sr.ReplyError, "required files.*B-PLAN.md"):
             self.run_step(session, required=["A-PLAN.md", "B-PLAN.md"])
 
     def test_rejection_a_parse_error_comes_after_the_after_call(self):
         session = Session(limits.CODEX, [{"summary": "s", "findings": [{"bad": 1}],
-                                          "files_reviewed": ["a.py"]}])
+                                          "files_reviewed": ["a.py"],
+                                          "angles": dict(ANGLES)}])
         order = []
         with self.assertRaises(sr.ReplyError):
             self.run_step(session, order=order)
@@ -503,28 +508,70 @@ class SharedStepTests(unittest.TestCase):
 
     def test_positive_the_title_pattern_rule(self):
         claude = Session(limits.CLAUDE, [{"summary": "s", "findings": [],
-                                          "files_reviewed": ["a.py"]}])
+                                          "files_reviewed": ["a.py"],
+                                          "angles": dict(ANGLES)}])
         _, _, state = self.run_step(claude)
         self.assertEqual(state["live"]["title_pattern"], "not sent")
         self.assertNotIn("pattern", claude.calls[0][1]["properties"]["findings"]["items"][
             "properties"]["title"])
         codex = Session(limits.CODEX, [providers.ProviderError("bad pattern"),
                                        {"summary": "s", "findings": [],
-                                        "files_reviewed": ["a.py"]}])
+                                        "files_reviewed": ["a.py"],
+                                        "angles": dict(ANGLES)}])
         _, order, state = self.run_step(codex)
         self.assertTrue(state["live"]["title_pattern"].startswith("refused"))
         self.assertIn("save", order)
 
     def test_positive_the_plan_review_step_never_records_not_sent(self):
-        session = Session(limits.CLAUDE, [{"summary": "s", "findings": [finding()]}])
+        session = Session(limits.CLAUDE, [{"summary": "s", "findings": [finding()],
+                                           "angles": dict(ANGLES)}])
         state = {}
-        _, findings = loop.plan_review_step(
+        record, findings = loop.plan_review_step(
             session, dict(round=1, brief="B", plan="P", prior="None."),
             ledger=sr.Ledger(), state=state, save=lambda: None)
         self.assertEqual(len(findings), 1)
         self.assertNotIn("title_pattern", state.get("live", {}))
         self.assertNotIn("files_reviewed", session.calls[0][1]["required"])
         self.assertIs(planning.plan_review_schema, loop.plan_review_schema)
+        # The plan review step asks for the angles and leaves them on the record.
+        self.assertIn("angles", session.calls[0][1]["required"])
+        self.assertEqual(record.angles, ANGLES)
+
+    def test_rejection_each_step_refuses_a_reply_short_of_an_angle(self):
+        # Both shared steps, so the loop, the plan review and a measurement all refuse
+        # it: a missing angles object, a missing angle, a blank one and an unknown one.
+        short = {name: "checked" for name in sr.ANGLES[1:]}
+        cases = [(None, "no angles object"),
+                 (short, f"leave out: {sr.ANGLES[0]}"),
+                 ({**ANGLES, "tests": "  "}, "say nothing for: tests"),
+                 ({**ANGLES, "tests": 3}, "say nothing for: tests"),
+                 ({**ANGLES, "style": "checked"}, "unknown angle\\(s\\): style")]
+        for angles, reason in cases:
+            build = {"summary": "s", "findings": [], "files_reviewed": ["a.py"]}
+            plan = {"summary": "s", "findings": []}
+            if angles is not None:
+                build["angles"], plan["angles"] = angles, dict(angles)
+            with self.subTest(reason=reason, step="build"):
+                order = []
+                with self.assertRaisesRegex(sr.ReplyError, reason):
+                    self.run_step(Session(limits.CODEX, [build]), order=order)
+                # The session's record is kept before its reply is refused.
+                self.assertEqual(order, ["before", "after"])
+            with self.subTest(reason=reason, step="plan"):
+                with self.assertRaisesRegex(sr.ReplyError, reason):
+                    loop.plan_review_step(
+                        Session(limits.CODEX, [plan]),
+                        dict(round=1, brief="B", plan="P", prior="None."),
+                        ledger=sr.Ledger(), state={}, save=lambda: None)
+
+    def test_positive_the_build_step_leaves_the_angles_on_the_record(self):
+        session = Session(limits.CODEX, [{"summary": "s", "findings": [],
+                                          "files_reviewed": ["a.py"],
+                                          "angles": {**ANGLES, "tests": " ran them "}}])
+        (record, _findings), _order, _state = self.run_step(session)
+        self.assertIn("angles", session.calls[0][1]["required"])
+        self.assertEqual(record.angles, {**ANGLES, "tests": "ran them"})
+        self.assertEqual(list(record.angles), list(sr.ANGLES))
 
     def test_positive_no_plan_is_the_loops_text(self):
         self.assertEqual(loop.Run.approved_plan(SimpleNamespace(state={})), loop.NO_PLAN)

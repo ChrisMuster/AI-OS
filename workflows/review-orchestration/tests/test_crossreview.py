@@ -31,6 +31,9 @@ crossreview = load("crossreview")
 probe = load("probe_server")
 providers = load("providers")
 container = load("container")
+stopreasons = load("stopreasons")
+# A compliant reviewer's ``angles``: every review angle with something said for it.
+ANGLES = dict.fromkeys(stopreasons.ANGLES, "checked")
 
 
 def git(root, *args):
@@ -511,34 +514,80 @@ class ReplyTests(Fixture):
                 "consequence": "A wrong result can pass.", "triage": "Fix it.",
                 "fix": "Add the check.", "reraises": ""}
 
+    def reply(self, *findings, **extra):
+        return {"summary": "A summary", "findings": list(findings),
+                "angles": dict(ANGLES), **extra}
+
     def test_every_required_field_and_extra_field_refuse(self):
         for key in ("title", "section", "wrong", "consequence", "triage", "fix"):
             finding = self.finding()
             finding[key] = "  "
             with self.subTest(key=key), self.assertRaisesRegex(
                     crossreview.RoundError, "blank"):
-                crossreview.validate_reply({"summary": "A summary", "findings": [finding]},
-                                           "plan", [], [])
+                crossreview.validate_reply(self.reply(finding), "plan", [], [])
         finding = self.finding()
         finding["extra"] = "unexpected"
         with self.assertRaisesRegex(crossreview.RoundError, "extra"):
-            crossreview.validate_reply({"summary": "A summary", "findings": [finding]},
-                                       "plan", [], [])
+            crossreview.validate_reply(self.reply(finding), "plan", [], [])
 
     def test_labels_and_missing_changed_file_refuse(self):
         finding = self.finding()
         finding["reraises"] = "R1-1"
         with self.assertRaisesRegex(crossreview.RoundError, "unknown label"):
-            crossreview.validate_reply({"summary": "A summary", "findings": [finding]},
-                                       "plan", [], [])
+            crossreview.validate_reply(self.reply(finding), "plan", [], [])
         finding["reraises"] = ""
         finding["title"] = "R2-1 - A missing check"
         with self.assertRaisesRegex(crossreview.RoundError, "label in its title"):
-            crossreview.validate_reply({"summary": "A summary", "findings": [finding]},
-                                       "plan", [], [])
-        with self.assertRaises(crossreview.RoundError):
-            crossreview.validate_reply({"summary": "A summary", "findings": [],
-                                        "files_reviewed": []}, "code", [], ["code/a.py"])
+            crossreview.validate_reply(self.reply(finding), "plan", [], [])
+        with self.assertRaisesRegex(crossreview.RoundError, "changed files"):
+            crossreview.validate_reply(self.reply(files_reviewed=[]), "code", [],
+                                       ["code/a.py"])
+
+    def test_a_sound_reply_returns_its_findings_and_its_angles(self):
+        said = {**ANGLES, "tests": "  ran the suite  "}
+        for kind, extra in (("plan", {}), ("code", {"files_reviewed": ["code/a.py"]})):
+            with self.subTest(kind=kind):
+                findings, angles = crossreview.validate_reply(
+                    {**self.reply(self.finding(), **extra), "angles": dict(said)},
+                    kind, [], ["code/a.py"] if kind == "code" else [])
+                self.assertEqual(len(findings), 1)
+                self.assertEqual(angles, {**ANGLES, "tests": "ran the suite"})
+                self.assertEqual(list(angles), list(stopreasons.ANGLES))
+
+    def test_a_reply_short_of_an_angle_refuses(self):
+        # A plan round and a code round both: no angles at all, one left out, one
+        # blank, one not text, and one the orchestrator does not know.
+        first = stopreasons.ANGLES[0]
+        cases = [(None, "missing or extra fields"),
+                 ("not an object", "no angles object"),
+                 ({name: "checked" for name in stopreasons.ANGLES[1:]},
+                  f"leave out: {first}"),
+                 ({**ANGLES, first: " "}, f"say nothing for: {first}"),
+                 ({**ANGLES, first: ["checked"]}, f"say nothing for: {first}"),
+                 ({**ANGLES, "style": "checked"}, "unknown angle\\(s\\): style")]
+        for kind, extra in (("plan", {}), ("code", {"files_reviewed": ["code/a.py"]})):
+            for angles, reason in cases:
+                reply = self.reply(**extra)
+                if angles is None:
+                    del reply["angles"]
+                else:
+                    reply["angles"] = angles
+                with self.subTest(kind=kind, reason=reason), self.assertRaisesRegex(
+                        crossreview.RoundError, reason):
+                    crossreview.validate_reply(
+                        reply, kind, [], ["code/a.py"] if kind == "code" else [])
+
+    def test_the_schema_requires_every_angle_for_both_kinds(self):
+        for kind in ("plan", "code"):
+            for with_pattern in (True, False):
+                schema = crossreview.review_schema(kind, with_pattern)
+                with self.subTest(kind=kind, with_pattern=with_pattern):
+                    self.assertIn("angles", schema["required"])
+                    angles = schema["properties"]["angles"]
+                    self.assertEqual(angles["required"], list(stopreasons.ANGLES))
+                    self.assertEqual(sorted(angles["properties"]),
+                                     sorted(stopreasons.ANGLES))
+                    self.assertIs(angles["additionalProperties"], False)
 
 
 class DiffTests(Fixture):
@@ -1140,7 +1189,10 @@ class RoundFlowTests(Fixture):
             calls.append(("review", None))
             if fail_at == "review":
                 raise crossreview.RoundError("session failed")
-            return reply or {"summary": "The plan is sound.", "findings": []}
+            answer = reply or {"summary": "The plan is sound.", "findings": []}
+            # A compliant reviewer reports every angle, unless the test's own reply
+            # carries an ``angles`` of its choosing.
+            return answer if "angles" in answer else {**answer, "angles": dict(ANGLES)}
         def ensure_docker():
             # As container.ensure_running: True only when this call started Docker.
             if deps.docker_running():
@@ -1488,6 +1540,27 @@ class RoundFlowTests(Fixture):
                                   rendered.rsplit("THE DIFF", 1)[1])
                     for path in reviewed:
                         self.assertIn("\n" + path + "\n", rendered)
+
+    def test_every_prompt_names_each_angle_in_order_and_asks_for_the_entry(self):
+        # The reply schema requires every angle; the prompt must name each one, in
+        # the schema's order, before the brief, and say what a missing one costs.
+        for kind in ("code", "plan"):
+            for reviewer in ("codex", "claude"):
+                with self.subTest(kind=kind, reviewer=reviewer):
+                    brief = crossreview.read_brief(self.root, self.brief(
+                        kind=kind, under="plan.md" if kind == "plan" else "code"))
+                    rendered = crossreview._prompt(self.root, brief, 1, None, [],
+                                                   "diff", reviewer, ["code/a.py"])
+                    places = [rendered.index(f"{number}. {name}:") for number, name
+                              in enumerate(stopreasons.ANGLES, 1)]
+                    self.assertEqual(places, sorted(places))
+                    self.assertLess(places[-1], rendered.index("THE BRIEF"))
+                    self.assertIn("one angle at a time", rendered)
+                    closing = rendered.rsplit("THE DIFF", 1)[1]
+                    self.assertIn("In angles, give each of the six angles its own "
+                                  "entry", closing)
+                    self.assertIn("An angle left out or left blank makes the reply "
+                                  "invalid", closing)
 
     def test_repair_wording_follows_the_packets_history_not_the_round_number(self):
         # A by-hand finish starts its own empty packet at a round above the run's
@@ -1976,6 +2049,25 @@ class RoundFlowTests(Fixture):
         deps, calls = self.deps(reply)
         self.assertEqual(crossreview.run_round(self.args(), root=self.root, deps=deps), 1)
         self.assertIn("None.", (self.root / "memory/test_item_review_packet.md").read_text(encoding="utf-8"))
+
+    def test_a_blank_angle_ends_the_round_error_with_no_verdict(self):
+        # A reply with no findings and one angle unreported is not a clean round.
+        reply = {"summary": "Sound.", "findings": [],
+                 "angles": {**ANGLES, "tests": ""}}
+        deps, calls = self.deps(reply)
+        self.assertEqual(crossreview.run_round(self.args(), root=self.root, deps=deps), 1)
+        data = self.latest_record()
+        self.assertEqual(data["stop"], "error")
+        self.assertIn("say nothing for: tests", data["evidence"])
+        self.assertNotIn("angles", data)
+
+    def test_a_clean_round_keeps_the_angles_in_its_record(self):
+        said = {**ANGLES, "project_rules": "read each changed CONTEXT.md"}
+        deps, calls = self.deps({"summary": "Sound.", "findings": [], "angles": said})
+        self.assertEqual(crossreview.run_round(self.args(), root=self.root, deps=deps), 0)
+        data = self.latest_record()
+        self.assertEqual(data["stop"], "clean")
+        self.assertEqual(data["angles"], said)
 
     def claude_probe(self, calls, *, fail=False):
         import limits
@@ -2832,6 +2924,7 @@ class ReviewerOptionTests(Fixture):
                                 "args": [match.group(2), match.group(3)],
                                 "default_tools_approval_mode": "approve"}
                     return {"config": {"mcp_servers": {"probes": state["entry"] or launched},
+                        "project_doc_max_bytes": providers.PROJECT_DOC_MAX_BYTES,
                         # Codex echoes the forward-slash path it was sent.
                         "shell_environment_policy": {"set": {"PYTHONPATH":
                             (frozen / "tripwire").as_posix()}}}}

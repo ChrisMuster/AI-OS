@@ -761,6 +761,56 @@ class FakeThread:
         raise AssertionError("the reviewer must read the turn's events, not call run()")
 
 
+class DocBudgetTests(unittest.TestCase):
+    """The project-instruction limit every Codex session that starts a thread is
+    launched with, and the read-back that refuses a session without it."""
+
+    def test_positive_the_number_is_the_projects_own_codex_setting(self):
+        # Two places hold the number: the project's Codex config, for a session a
+        # person starts in the project, and the orchestrator, for the sessions it
+        # starts. If they drift apart, one of the two loads a different AGENTS.md.
+        import tomllib
+        project = Path(__file__).resolve().parents[3]
+        with open(project / ".codex" / "config.toml", "rb") as handle:
+            config = tomllib.load(handle)
+        self.assertEqual(config["project_doc_max_bytes"],
+                         providers.PROJECT_DOC_MAX_BYTES)
+        self.assertEqual(providers.PROJECT_DOC_BUDGET,
+                         f"project_doc_max_bytes={config['project_doc_max_bytes']}")
+
+    def test_positive_the_limit_holds_the_whole_of_agents_md(self):
+        # The point of the number: a limit the file has outgrown cuts it off silently.
+        project = Path(__file__).resolve().parents[3]
+        size = (project / "AGENTS.md").stat().st_size
+        self.assertLess(size, providers.PROJECT_DOC_MAX_BYTES)
+
+    def test_rejection_only_the_exact_number_is_accepted(self):
+        want = providers.PROJECT_DOC_MAX_BYTES
+        self.assertIsNone(providers.doc_budget_problem(
+            {"config": {"project_doc_max_bytes": want}}))
+        for reply in (None, {}, {"config": None}, {"config": {}},
+                      {"config": {"project_doc_max_bytes": 32768}},
+                      {"config": {"project_doc_max_bytes": want + 1}},
+                      {"config": {"project_doc_max_bytes": str(want)}},
+                      {"config": {"project_doc_max_bytes": True}},
+                      {"project_doc_max_bytes": want}):
+            with self.subTest(reply=reply):
+                self.assertIn(f"not {want}", providers.doc_budget_problem(reply))
+
+
+def reported_budget(overrides, world):
+    """``project_doc_max_bytes`` as a fake Codex's ``config/read`` reports it: the
+    number the launch sent, Codex's own default of 32 KiB when the launch sent none, or
+    whatever a test makes Codex report instead (``world.doc_budget``)."""
+    forced = getattr(world, "doc_budget", "as sent")
+    if forced != "as sent":
+        return forced
+    for override in overrides:
+        if override.startswith("project_doc_max_bytes="):
+            return int(override.split("=", 1)[1])
+    return 32768
+
+
 class FakeReviewerRpc:
     """Stands in for the reviewer's ``Codex._client``: answers the launch's read-backs
     (plan 7.6 item 4) and its ``command/exec`` self-test (R35-1) from a test's world."""
@@ -786,7 +836,10 @@ class FakeReviewerRpc:
                 if override.startswith(prefix) and world.honour_env:
                     given = override[len(prefix):].strip('"')
             return {"config": {"shell_environment_policy": {"set": {"PYTHONPATH": given}}
-                               if given is not None else None}, "origins": {}}
+                               if given is not None else None,
+                               "project_doc_max_bytes": reported_budget(self.overrides,
+                                                                        world)},
+                    "origins": {}}
         if method == "command/exec":
             return world.exec_reply
         raise AssertionError(f"unexpected request {method}")
@@ -884,8 +937,12 @@ class CodexReviewerTests(unittest.TestCase):
     def test_positive_the_launch_overrides_and_read_backs(self):
         record = self.review(turn())
         first, second = self.opened
+        # The last one is the project-instruction limit, so a reviewer in a restored
+        # copy, which does not read the project's own Codex config, loads all of
+        # AGENTS.md.
         base = ("features.plugins=false", "features.apps=false",
-                f'shell_environment_policy.set.PYTHONPATH="{self.wire}"')
+                f'shell_environment_policy.set.PYTHONPATH="{self.wire}"',
+                "project_doc_max_bytes=131072")
         self.assertEqual(first.overrides, base)
         self.assertTrue(first.closed, "the first client only lists the hooks and servers")
         self.assertEqual([r[0] for r in first._client.requests],
@@ -905,6 +962,7 @@ class CodexReviewerTests(unittest.TestCase):
                                   "timeoutMs": 60000})
         # Live check 4b: the launch's readings travel with the review.
         self.assertEqual(record.launch["shell_pythonpath"], self.wire)
+        self.assertEqual(record.launch["project_doc_max_bytes"], 131072)
         self.assertEqual(record.launch["self_test"]["exitCode"], 0)
         self.assertEqual({e["enabled"] for e in record.launch["project_hooks"]}, {False})
 
@@ -924,6 +982,18 @@ class CodexReviewerTests(unittest.TestCase):
              "name cannot be written as an override"),
             ("the shell's PYTHONPATH not reported", {"honour_env": False},
              "reports the shell's PYTHONPATH as None"),
+            # The instruction limit must read back as sent: Codex's default, no value,
+            # a larger one, the number as text and a true are all refused.
+            ("the instruction limit at Codex's default", {"doc_budget": 32768},
+             "reports project_doc_max_bytes as 32768, not 131072"),
+            ("the instruction limit not reported", {"doc_budget": None},
+             "reports project_doc_max_bytes as None, not 131072"),
+            ("a larger instruction limit", {"doc_budget": 262144},
+             "reports project_doc_max_bytes as 262144, not 131072"),
+            ("the instruction limit as text", {"doc_budget": "131072"},
+             "reports project_doc_max_bytes as '131072', not 131072"),
+            ("the instruction limit as a true", {"doc_budget": True},
+             "reports project_doc_max_bytes as True, not 131072"),
             ("a self-test that failed", {"exec_reply": {"exitCode": 1, "stdout": ""}},
              "self-test failed.*exited 1"),
             ("the tripwire not first",
@@ -1209,7 +1279,8 @@ class FakeCodexClient:
                               "warnings": []}]}
         if method == "config/read":
             off = providers.WEB_SEARCH_OFF in self.overrides and world.search_off
-            config = {"web_search": "disabled" if off else "live"}
+            config = {"web_search": "disabled" if off else "live",
+                      "project_doc_max_bytes": reported_budget(self.overrides, world)}
             # As the config probe of 2026-10-12 showed (decision 36): the check helper's
             # entry carries default_tools_approval_mode only when the launch sent it. A
             # test may make Codex report something else (`report_approval`).
@@ -1469,8 +1540,10 @@ class CodexBuilderTests(unittest.TestCase):
         checks = (f'mcp_servers.checks={{command="{python}", '
                   f'args=["{self.frozen.as_posix()}/check_server.py"], '
                   'tool_timeout_sec=1800, default_tools_approval_mode="approve"}')
+        # The last one is the project-instruction limit, so the builder loads all of
+        # AGENTS.md whatever the folder's own Codex config says.
         base = (hook, 'web_search="disabled"', "features.plugins=false",
-                "features.apps=false", checks)
+                "features.apps=false", checks, "project_doc_max_bytes=131072")
         self.assertEqual(first.overrides, base)
         self.assertIsNone(first.handler)
         self.assertTrue(first.closed, "the first client only lists the hooks and servers")
@@ -1512,6 +1585,7 @@ class CodexBuilderTests(unittest.TestCase):
                                           "timeoutSec": 30, "matcher": ".*"})
         self.assertEqual(record["self_test"], "passed")
         self.assertEqual(record["web_search"], "disabled")
+        self.assertEqual(record["project_doc_max_bytes"], 131072)
         self.assertEqual(record["checks_approval"], "approve")  # live check 3
         self.assertEqual(record["thread"], {"method": "start", "id": THREAD,
                                             "sandbox": dict(SANDBOX),
@@ -1552,6 +1626,14 @@ class CodexBuilderTests(unittest.TestCase):
             ("no matcher reported", {"matcher": None},
              "the run's hook applies to None, not\\s+to every tool"),
             ("web search on", {"search_off": False}, "web search is not switched off"),
+            # The instruction limit must read back as sent, or the builder could work
+            # from a cut-off AGENTS.md with no notice.
+            ("the instruction limit at Codex's default", {"doc_budget": 32768},
+             "reports project_doc_max_bytes as 32768, not\\s+131072"),
+            ("the instruction limit not reported", {"doc_budget": None},
+             "reports project_doc_max_bytes as None, not\\s+131072"),
+            ("the instruction limit as a true", {"doc_budget": True},
+             "reports project_doc_max_bytes as True, not\\s+131072"),
             # Decision 36: Codex not reporting the check helper's approval setting, or
             # reporting another value, is refused before any turn.
             ("the approval setting not reported", {"report_approval": None},

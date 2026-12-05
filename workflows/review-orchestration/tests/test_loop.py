@@ -217,6 +217,39 @@ class RunTests(LoopCase):
         self.assertEqual(self.reason(run), sr.ERROR)
         self.assertIn("work/a.txt", run.state["stop_reasons"][-1]["evidence"]["error"])
 
+    def test_rejection_a_reviewer_short_of_an_angle_ends_error(self):
+        # No findings and an angle unreported is not a clean round: the run ends
+        # error, each way the entry can be short.
+        first = sr.ANGLES[0]
+        cases = [({name: "checked" for name in sr.ANGLES[1:]}, f"leave out: {first}"),
+                 ({**ANGLES, first: ""}, f"say nothing for: {first}"),
+                 ({**ANGLES, "style": "checked"}, "unknown angle(s): style"),
+                 ("all of them", "no angles object")]
+        for angles, reason in cases:
+            with self.subTest(reason=reason):
+                self.setUp()
+                self.h.builder_script = [edit(self.root, "x\n")]
+                self.h.reviews = [[]]
+                self.h.angles = angles
+                run = self.start()
+                self.assertEqual(self.reason(run), sr.ERROR)
+                self.assertIn(reason, run.state["stop_reasons"][-1]["evidence"]["error"])
+                self.assertFalse([s for s in run.state.get("steps", [])
+                                  if s.get("role") == "reviewer"],
+                                 "a refused reply records no finished review step")
+
+    def test_positive_the_schema_requires_every_angle_and_the_step_keeps_them(self):
+        said = {**ANGLES, "tests": "ran the acceptance checks"}
+        self.h.builder_script = [edit(self.root, "x\n")]
+        self.h.reviews = [[]]
+        self.h.angles = said
+        run = self.start()
+        _prompt, schema = self.h.review_calls[0]
+        self.assertIn("angles", schema["required"])
+        self.assertEqual(schema["properties"]["angles"]["required"], list(sr.ANGLES))
+        step, = [s for s in run.state["steps"] if s.get("role") == "reviewer"]
+        self.assertEqual(step["angles"], said)
+
     def test_positive_every_changed_file_is_named_and_the_schema_requires_the_list(self):
         self.h.builder_script = [edit(self.root, "x\n")]
         self.h.reviews = [[]]

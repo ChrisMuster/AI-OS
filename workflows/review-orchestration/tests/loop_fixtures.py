@@ -54,6 +54,8 @@ settings_mod = _load("settings")
 approver = _load("approver")
 codex_rules = _load("codex_rules")
 stopreasons = _load("stopreasons")
+# A compliant reviewer's ``angles``: every review angle with something said for it.
+ANGLES = dict.fromkeys(stopreasons.ANGLES, "checked")
 providers = _load("providers")
 runrecord = _load("runrecord")
 packet = _load("packet")
@@ -255,7 +257,9 @@ class FakePlanningSession:
         elif self.role == "plan_reviewer":
             script = h.plan_reviews.pop(0) if h.plan_reviews else []
             answer = (script if isinstance(script, BaseException)
-                      else {"summary": "s", "findings": script})
+                      else {"summary": "s", "findings": script,
+                            "angles": (dict(ANGLES) if h.plan_angles is None
+                                       else h.plan_angles)})
         elif "actions" in schema.get("properties", {}):
             script = h.revisions.pop(0) if h.revisions else revision_reply()
             answer = script(prompt) if callable(script) else script
@@ -379,6 +383,10 @@ class Harness:
         self.baseline = {"clean": True, "status": "pass", "problems": []}
         self.start_check_writes = None
         self.files_reviewed = None
+        # The ``angles`` a fake build reviewer and plan reviewer reply with; None is a
+        # compliant reply naming every angle.
+        self.angles = None
+        self.plan_angles = None
         self.check_writes = None
         # Chunk (d): the reverse pairing. With ``swapped`` the fake builder is a Codex
         # one (it needs the check after every turn and has a frozen folder) and the
@@ -720,17 +728,21 @@ class FakeReviewer:
         listed = [line[2:] for line in section.splitlines() if line.startswith("- ")]
         if self.harness.files_reviewed is not None:
             listed = self.harness.files_reviewed
+        # A compliant reviewer reports every angle, unless the test says otherwise.
+        angles = (dict(ANGLES) if self.harness.angles is None else self.harness.angles)
         if self.harness.swapped:
             usage = {"input_tokens": 400, "output_tokens": 50}
             return providers.ReviewRecord(
-                reply={"summary": "s", "findings": answer, "files_reviewed": listed},
+                reply={"summary": "s", "findings": answer, "files_reviewed": listed,
+                       "angles": angles},
                 thread_id="claude-session", status="completed", usage=usage,
                 wall_seconds=0.1, raw={"r": 1}, tokens=providers.claude_tokens(usage),
                 model=MODEL, refusals=list(self.harness.review_refusals),
                 callbacks=self.callbacks)
         usage = {"total": {"total_tokens": 1000}}
         return providers.ReviewRecord(reply={"summary": "s", "findings": answer,
-                                             "files_reviewed": listed},
+                                             "files_reviewed": listed,
+                                             "angles": angles},
                                       thread_id="t", status="completed", usage=usage,
                                       wall_seconds=0.1, raw={"r": 1},
                                       tokens=providers.codex_tokens(usage),

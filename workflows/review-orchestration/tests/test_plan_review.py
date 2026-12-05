@@ -87,7 +87,7 @@ class PlanReviewLoopTests(PlanCase):
         self.assertIn("work/a.txt says done.", review["prompt"])
         self.assertNotIn("Plan from one planner.", review["prompt"],
                          "the reviewer sees the merged plan, not the two plans")
-        self.assertEqual(review["schema"]["required"], ["summary", "findings"])
+        self.assertEqual(review["schema"]["required"], ["summary", "findings", "angles"])
         self.assertEqual(run.state["label_rounds"], 1)
         self.assertEqual(planning.planning_state(run)["review_rounds"], 1)
         self.assertFalse(self.log.exists())
@@ -255,6 +255,35 @@ class PlanReviewLoopTests(PlanCase):
         self.plan(again)
         self.assertEqual(again.state["pause"], sr.AWAITING_PLAN_APPROVAL)
         self.assertEqual(again.state["label_rounds"], 1, "the failed round's label reused")
+
+    def test_rejection_a_plan_reviewer_short_of_an_angle_ends_error(self):
+        # No findings and an angle unreported is not a reviewed plan: the run ends
+        # error at that round and never reaches the approval pause.
+        self.h.plan_reviews = [[]]
+        self.h.plan_angles = {**ANGLES, "tests": " "}
+        run = self.plan(self.started())
+        self.assertEqual(self.reason(run), sr.ERROR)
+        evidence = run.state["stop_reasons"][-1]["evidence"]
+        self.assertEqual(evidence["step"], "plan-review-R1")
+        self.assertIn("say nothing for: tests", evidence["error"])
+        self.assertFalse(planning.planning_state(run).get("reviewed"))
+        self.assertNotIn("review_angles", planning.planning_state(run))
+
+    def test_positive_the_plan_review_asks_for_the_angles_and_keeps_them(self):
+        said = {**ANGLES, "brief_and_intent": "every Goal has a step"}
+        self.h.plan_reviews = [[finding("one")], []]
+        self.h.plan_angles = said
+        run = self.plan(self.started())
+        self.assertEqual(run.state["pause"], sr.AWAITING_PLAN_APPROVAL)
+        calls = [c for c in self.h.planning_calls if c["role"] == "plan_reviewer"]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertIn("angles", call["schema"]["required"])
+            self.assertEqual(call["schema"]["properties"]["angles"]["required"],
+                             list(sr.ANGLES))
+        # Every round's entries are kept with the planning record, by label.
+        self.assertEqual(planning.planning_state(self.load(run))["review_angles"],
+                         {"R1": said, "R2": said})
 
     def test_rejection_a_usage_limit_before_a_review_round(self):
         # The plan review is a Codex step for a Claude builder: Codex over the ceiling

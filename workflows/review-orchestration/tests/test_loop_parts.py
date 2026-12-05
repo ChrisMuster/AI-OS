@@ -619,6 +619,44 @@ class PromptTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             loop.render("reviewer", round=1)
 
+    def test_positive_both_review_prompts_name_each_angle_in_order(self):
+        # The reply schema requires every angle; each prompt must name each one in
+        # the schema's order, before the brief, and say what a missing one costs.
+        texts = {
+            "reviewer": loop.render("reviewer", round=1, brief="B", plan="PL",
+                                    mechanical="M", prior="P", diff="D",
+                                    changed_files="- a", check_written="None.",
+                                    reviewer_tools="T"),
+            "plan-reviewer": loop.render("plan-reviewer", round=1, brief="B", plan="PL",
+                                         prior="None."),
+        }
+        for name, text in texts.items():
+            with self.subTest(prompt=name):
+                places = [text.index(f"{number}. `{angle}`:") for number, angle
+                          in enumerate(stopreasons.ANGLES, 1)]
+                self.assertEqual(places, sorted(places))
+                self.assertLess(places[-1], text.index("THE BRIEF"))
+                flat = " ".join(text.split())
+                self.assertIn("one angle at a time", flat)
+                closing = " ".join(text.rsplit("Return JSON only", 1)[1].split())
+                self.assertIn("In `angles`, give each of the six angles its own entry",
+                              closing)
+                self.assertIn("An angle left out or left blank makes the reply invalid",
+                              closing)
+
+    def test_positive_both_review_schemas_require_every_angle(self):
+        for schema in (loop.review_schema, loop.plan_review_schema):
+            for with_pattern in (True, False):
+                with self.subTest(schema=schema.__name__, with_pattern=with_pattern):
+                    built = schema(with_pattern=with_pattern)
+                    self.assertIn("angles", built["required"])
+                    angles = built["properties"]["angles"]
+                    self.assertEqual(angles["required"], list(stopreasons.ANGLES))
+                    self.assertIs(angles["additionalProperties"], False)
+                    self.assertEqual(set(angles["properties"]), set(stopreasons.ANGLES))
+        # The shared schema itself is left as it was: only the callers add to a copy.
+        self.assertNotIn("angles", stopreasons.REVIEW_SCHEMA["properties"])
+
     def test_positive_the_builder_prompt_lists_the_verification_commands(self):
         rules = loop.tool_rules(limits.CLAUDE, approver.load_verify_commands())
         text = loop.render("builder", edit_paths="a/", tool_rules=rules, brief="B",

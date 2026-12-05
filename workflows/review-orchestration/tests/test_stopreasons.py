@@ -102,6 +102,73 @@ class LabelTests(unittest.TestCase):
                 self.assertFalse(sr.title_has_label(title))
 
 
+class AngleTests(unittest.TestCase):
+    """The ``angles`` object every review reply carries: ``with_angles`` asks for it
+    and ``take_angles`` checks it, whatever the provider enforced."""
+
+    FULL = dict.fromkeys(sr.ANGLES, "checked")
+
+    def test_positive_the_six_angles_in_their_order(self):
+        self.assertEqual(sr.ANGLES, (
+            "brief_and_intent", "correctness_and_edge_cases",
+            "security_and_personal_data", "project_rules",
+            "references_and_documentation", "tests"))
+
+    def test_positive_with_angles_adds_a_strict_required_object(self):
+        schema = sr.with_angles(json.loads(json.dumps(sr.REVIEW_SCHEMA)))
+        self.assertEqual(schema["required"], ["summary", "findings", "angles"])
+        angles = schema["properties"]["angles"]
+        self.assertEqual(angles["required"], list(sr.ANGLES))
+        self.assertEqual(set(angles["properties"]), set(sr.ANGLES))
+        self.assertIs(angles["additionalProperties"], False)
+        self.assertTrue(all(entry == {"type": "string"}
+                            for entry in angles["properties"].values()))
+        # A copy each time: changing one schema's angles never changes another's.
+        angles["required"].append("extra")
+        self.assertEqual(sr.ANGLES_SCHEMA["required"], list(sr.ANGLES))
+        self.assertNotIn("angles", sr.REVIEW_SCHEMA["required"])
+
+    def test_positive_take_angles_removes_them_and_keeps_the_rest(self):
+        given = {"summary": "s", "findings": [],
+                 "angles": {name: f"  {name} read  " for name in reversed(sr.ANGLES)}}
+        rest, angles = sr.take_angles(given)
+        self.assertEqual(rest, {"summary": "s", "findings": []})
+        self.assertEqual(angles, {name: f"{name} read" for name in sr.ANGLES})
+        self.assertEqual(list(angles), list(sr.ANGLES), "in the angles' own order")
+        self.assertIn("angles", given, "the reply as given is left alone")
+        # What is left is exactly what parse_review accepts.
+        self.assertEqual(sr.parse_review(rest, sr.Ledger()), [])
+
+    def test_negative_a_reply_that_is_not_an_object_is_left_for_the_parser(self):
+        for value in ("text", None, []):
+            with self.subTest(value=value):
+                self.assertEqual(sr.take_angles(value), (value, None))
+
+    def test_rejection_each_way_the_angles_can_be_short(self):
+        first, last = sr.ANGLES[0], sr.ANGLES[-1]
+        cases = [
+            ({"summary": "s", "findings": []}, "no angles object"),
+            ({"angles": None}, "no angles object"),
+            ({"angles": "all six"}, "no angles object"),
+            ({"angles": list(sr.ANGLES)}, "no angles object"),
+            ({"angles": {}}, "leave out: " + ", ".join(sr.ANGLES)),
+            ({"angles": {n: "checked" for n in sr.ANGLES[1:]}}, f"leave out: {first}$"),
+            ({"angles": {**self.FULL, "style": "x", "speed": "y"}},
+             "unknown angle\\(s\\): speed, style"),
+            ({"angles": {**self.FULL, 7: "x"}}, "unknown angle\\(s\\): 7"),
+            ({"angles": {**self.FULL, first: ""}}, f"say nothing for: {first}$"),
+            ({"angles": {**self.FULL, last: " \n\t"}}, f"say nothing for: {last}$"),
+            ({"angles": {**self.FULL, first: None, last: 1}},
+             f"say nothing for: {first}, {last}$"),
+            ({"angles": {**self.FULL, first: ["checked"]}}, f"say nothing for: {first}$"),
+            ({"angles": {**self.FULL, first: True}}, f"say nothing for: {first}$"),
+        ]
+        for value, reason in cases:
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(sr.ReplyError, reason):
+                    sr.take_angles(value)
+
+
 class ReviewReplyTests(unittest.TestCase):
 
     def setUp(self):

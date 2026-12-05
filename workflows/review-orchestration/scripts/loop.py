@@ -1511,12 +1511,14 @@ def _session_id(messages):
 def review_schema(with_pattern=True):
     """The reviewer's reply schema for a run: ``stopreasons.REVIEW_SCHEMA`` plus a
     required ``files_reviewed`` list, which the loop checks covers every changed file
-    and removes before ``parse_review`` (R4-1). Without the title pattern when Codex
-    has refused it."""
+    and removes before ``parse_review`` (R4-1), and the required ``angles`` object
+    (``stopreasons.take_angles``). Without the title pattern when Codex has refused
+    it."""
     schema = json.loads(json.dumps(sr.REVIEW_SCHEMA))
     schema["required"] = list(schema["required"]) + ["files_reviewed"]
     schema["properties"]["files_reviewed"] = {"type": "array",
                                               "items": {"type": "string"}}
+    sr.with_angles(schema)
     if not with_pattern:
         schema["properties"]["findings"]["items"]["properties"]["title"].pop("pattern",
                                                                             None)
@@ -1526,10 +1528,11 @@ def review_schema(with_pattern=True):
 def plan_review_schema(with_pattern=True):
     """The plan reviewer's reply schema: the build reviewer's (``REVIEW_SCHEMA``), in the
     packet's one label form with ``reraises``. A plan has no changed files, so there is
-    no ``files_reviewed``. Without the title pattern for a Claude session, or once Codex
+    no ``files_reviewed``; it carries the required ``angles`` object as the build
+    reviewer's does. Without the title pattern for a Claude session, or once Codex
     has refused it, as for the build reviewer. Moved here from ``planning.py`` in A5
     (plan 10.8), which keeps the name as an alias."""
-    schema = json.loads(json.dumps(sr.REVIEW_SCHEMA))
+    schema = sr.with_angles(json.loads(json.dumps(sr.REVIEW_SCHEMA)))
     if not with_pattern:
         schema["properties"]["findings"]["items"]["properties"]["title"].pop("pattern",
                                                                             None)
@@ -1621,28 +1624,31 @@ def _call_step(session, prompt, schema, state, save, before_call, after_call,
 def review_step(session, values, *, ledger, state, save, changed_files, required=(),
                 before_call=None, after_call=None, on_failure=None):
     """The build reviewer's step (plan 10.4, 10.8): ``prompts/reviewer.md`` rendered from
-    ``values``, the call with ``review_schema``, the ``files_reviewed`` coverage check
-    against ``changed_files`` and ``required``, and ``stopreasons.parse_review``.
-    Returns ``(record, findings)``; a refused reply raises ``ReplyError`` after
-    ``after_call``."""
+    ``values``, the call with ``review_schema``, the ``angles`` check, the
+    ``files_reviewed`` coverage check against ``changed_files`` and ``required``, and
+    ``stopreasons.parse_review``. Returns ``(record, findings)``, the checked angles
+    left on the record as ``record.angles``; a refused reply raises ``ReplyError``
+    after ``after_call``."""
     prompt = render("reviewer", **values)
     record = _call_step(session, prompt, review_schema, state, save, before_call,
                         after_call, on_failure, True)
-    reply = covered(record.reply, list(changed_files), list(required))
+    reply, record.angles = sr.take_angles(record.reply)
+    reply = covered(reply, list(changed_files), list(required))
     return record, sr.parse_review(reply, ledger)
 
 
 def plan_review_step(session, values, *, ledger, state, save, before_call=None,
                      after_call=None, on_failure=None):
     """The plan reviewer's step (plan 10.3 step 4, 10.8): ``prompts/plan-reviewer.md``
-    rendered from ``values``, the call with ``plan_review_schema`` and
-    ``stopreasons.parse_review``; a plan has no changed files, so no coverage check.
-    Returns ``(record, findings)``; a refused reply raises ``ReplyError`` after
-    ``after_call``."""
+    rendered from ``values``, the call with ``plan_review_schema``, the ``angles``
+    check and ``stopreasons.parse_review``; a plan has no changed files, so no coverage
+    check. Returns ``(record, findings)``, the checked angles left on the record as
+    ``record.angles``; a refused reply raises ``ReplyError`` after ``after_call``."""
     prompt = render("plan-reviewer", **values)
     record = _call_step(session, prompt, plan_review_schema, state, save, before_call,
                         after_call, on_failure, False)
-    return record, sr.parse_review(record.reply, ledger)
+    reply, record.angles = sr.take_angles(record.reply)
+    return record, sr.parse_review(reply, ledger)
 
 
 # ------------------------------------------- the intent check's mechanical layer
@@ -2701,7 +2707,7 @@ class Run:
              "uncached_tokens": providers.uncached_tokens(reviewer.provider, record.usage),
              "usage": record.usage, "wall_seconds": record.wall_seconds,
              "thread_id": record.thread_id, "summary": record.reply.get("summary"),
-             "mechanical": mechanical_text})
+             "angles": record.angles, "mechanical": mechanical_text})
         _write_json(self.run_dir / "transcripts" / f"{step}.json", record.raw)
         # The round's acceptance exits, carried forward for the final intent check,
         # which uses the last clean round's and never runs them again (plan 10.6).

@@ -90,7 +90,8 @@ class FakeSession:
         if self.role == "plan_reviewer":
             # The plan review of A3 chunk 3: clean unless a test scripts findings.
             answer = {"summary": "s", "findings": (case.plan_reviews.pop(0)
-                                                   if case.plan_reviews else [])}
+                                                   if case.plan_reviews else []),
+                      "angles": dict.fromkeys(sr.ANGLES, "checked")}
         else:
             answer = (case.plans if self.role == "planner" else case.synth)[self.provider]
         if isinstance(answer, BaseException):

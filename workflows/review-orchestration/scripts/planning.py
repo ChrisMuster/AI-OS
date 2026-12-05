@@ -844,6 +844,8 @@ async def _review_round(run, label, step):
         return
     new = run.ledger.add_round(label, [], findings)
     run._accept_declines(label, new)
+    # What the reviewer said it checked on each angle, kept with the round.
+    planning.setdefault("review_angles", {})[f"R{label}"] = _record.angles
     state["label_rounds"] = label
     planning["review_rounds"] = planning.get("review_rounds", 0) + 1
     planning["reviewed"] = not new

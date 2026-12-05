@@ -789,15 +789,22 @@ def review_schema(kind, with_pattern=True):
                   "findings": {"type": "array", "items": item}}
     if kind == "code":
         properties["files_reviewed"] = {"type": "array", "items": {"type": "string"}}
-    return {"type": "object", "additionalProperties": False,
-            "required": keys, "properties": properties}
+    # Every reply, plan or code, reports the six review angles.
+    return stopreasons.with_angles({"type": "object", "additionalProperties": False,
+                                    "required": keys, "properties": properties})
 
 
 def validate_reply(reply, kind, labels, reviewed):
+    """Check the closed reply; returns ``(findings, angles)``, the angles as
+    ``stopreasons.take_angles`` checked them."""
     import loop
     import stopreasons
     if not isinstance(reply, dict) or set(reply) != set(review_schema(kind)["required"]):
         raise RoundError("reviewer reply has missing or extra fields")
+    try:
+        reply, angles = stopreasons.take_angles(reply)
+    except stopreasons.ReplyError as exc:
+        raise RoundError(str(exc)) from exc
     if not isinstance(reply["summary"], str) or not reply["summary"].strip():
         raise RoundError("reviewer summary is blank")
     findings = reply["findings"]
@@ -822,7 +829,7 @@ def validate_reply(reply, kind, labels, reviewed):
         if not isinstance(finding["reraises"], str) or (finding["reraises"] and
                                                         finding["reraises"] not in labels):
             raise RoundError(f"finding {number} re-raises an unknown label")
-    return findings
+    return findings, angles
 
 
 def write_findings(packet_path, item, round_no, findings):
@@ -1346,14 +1353,15 @@ def run_round(args, *, root=ROOT, deps=None):
     stop = outcome.get("stop")
     if stop is None:
         try:
-            findings = validate_reply(reply, brief["Kind"], labels, reviewed)
+            findings, angles = validate_reply(reply, brief["Kind"], labels, reviewed)
             if findings:
                 write_findings(packet_path, brief["Item"], round_no, findings)
             record["replans"] = consecutive_reraises(packet_path, round_no, findings)
             record["findings"] = [{"label": f"R{round_no}-{n}", **finding}
                                   for n, finding in enumerate(findings, 1)]
             record["summary"] = reply["summary"]
-            stop = "findings" if findings else "clean"
+            record["angles"] = angles
+            stop ="findings" if findings else "clean"
         except Exception as exc:
             stop = "error"
             record["evidence"] = f"reply or packet: {exc}"

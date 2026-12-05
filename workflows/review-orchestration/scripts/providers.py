@@ -118,6 +118,14 @@ CLAUDE_NO_HOOKS = json.dumps({"disableAllHooks": True})
 # feature, whose `codex_apps` server cannot be switched off by name (decision 35).
 PLUGINS_OFF = "features.plugins=false"
 APPS_OFF = "features.apps=false"
+# How much of the project's instructions (`AGENTS.md`, summed along the folder chain)
+# Codex loads. Its default of 32 KiB cuts the file off, and the model is told nothing.
+# `.codex/config.toml` raises it for a session in the trusted project folder, but a
+# session started in a restored copy does not read that file, so every Codex session
+# that starts a thread is given the same number here and reads it back at launch. A
+# test holds this number to the one in `.codex/config.toml`.
+PROJECT_DOC_MAX_BYTES = 131072
+PROJECT_DOC_BUDGET = f"project_doc_max_bytes={PROJECT_DOC_MAX_BYTES}"
 # A server name that may be written into a `mcp_servers.<name>.enabled=false` override.
 SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 # The check helper, the one MCP server a builder gets. A check can take minutes (the
@@ -333,6 +341,9 @@ class ReviewRecord:
     # A Claude read-only session's callback record, shaped as a Claude builder
     # turn's (the A3 proof run's live checks); a Codex session has none.
     callbacks: dict | None = None
+    # The reply's checked review angles, set by the shared review steps once
+    # ``stopreasons.take_angles`` has accepted them; None until then.
+    angles: dict | None = None
 
 
 def claude_tokens(usage):
@@ -730,6 +741,22 @@ def watch_stop_error(watch):
                                   paid_usage=stopped.get("paid_usage"))
 
 
+def doc_budget(config):
+    """What a ``config/read`` reply reports as ``project_doc_max_bytes``."""
+    return ((config or {}).get("config") or {}).get("project_doc_max_bytes")
+
+
+def doc_budget_problem(config):
+    """Why a Codex session would work from cut-off project instructions, or None: the
+    launch sent ``PROJECT_DOC_BUDGET`` and Codex must report exactly that number."""
+    given = doc_budget(config)
+    if isinstance(given, bool) or given != PROJECT_DOC_MAX_BYTES:
+        return (f"Codex reports project_doc_max_bytes as {given!r}, not "
+                f"{PROJECT_DOC_MAX_BYTES}, so the session could be given only part of "
+                "AGENTS.md with no notice")
+    return None
+
+
 class CodexBuilder:
     """The builder session on Codex, through ``openai-codex``'s ``CodexClient`` (the
     public ``Codex`` class takes no approval handler and no raw thread parameters)."""
@@ -910,6 +937,9 @@ class CodexBuilder:
         if extra:
             problems.append("an MCP server other than the check helper is in force: "
                             + ", ".join(extra))
+        budget = doc_budget_problem(config)
+        if budget:
+            problems.append(budget)
         return problems
 
     def _thread_reply_problems(self, reply):
@@ -942,6 +972,7 @@ class CodexBuilder:
             "mcp_servers": server_record(servers),
             "self_test": "passed",
             "web_search": ((config or {}).get("config") or {}).get("web_search"),
+            "project_doc_max_bytes": doc_budget(config),
             "checks_approval": checks_approval(config),
             "thread": {"method": "resume" if self.resume is not None else "start",
                        "id": self._thread_id, "sandbox": reply.get("sandbox"),
@@ -963,7 +994,8 @@ class CodexBuilder:
                                f'args=["{helper}"], '
                                f'tool_timeout_sec={CHECK_TOOL_TIMEOUT_SECONDS}, '
                                f'default_tools_approval_mode="{CHECKS_APPROVAL}"}}')
-            base = (hook_override, WEB_SEARCH_OFF, PLUGINS_OFF, APPS_OFF, checks_override)
+            base = (hook_override, WEB_SEARCH_OFF, PLUGINS_OFF, APPS_OFF, checks_override,
+                    PROJECT_DOC_BUDGET)
             # Step 4: ask Codex for the hook's key and fingerprint, to supply its trust,
             # for the project hooks' keys, to switch them off (plan 7.6 item 2), and for
             # the servers, to switch off by name every one that counts but the helper
@@ -1258,7 +1290,8 @@ class CodexReviewer:
         and return it. A launch whose checks fail closes the client and raises."""
         tripwire = self.frozen_dir / "tripwire"
         wire = _quotable(tripwire)
-        base = (PLUGINS_OFF, APPS_OFF, f'shell_environment_policy.set.PYTHONPATH="{wire}"')
+        base = (PLUGINS_OFF, APPS_OFF, f'shell_environment_policy.set.PYTHONPATH="{wire}"',
+                PROJECT_DOC_BUDGET)
         if self.probe_settings is not None:
             python = _quotable(self._python)
             script = _quotable(Path(__file__).with_name("probe_server.py"))
@@ -1308,6 +1341,9 @@ class CodexReviewer:
             if given != wire:
                 problems.append(f"Codex reports the shell's PYTHONPATH as {given!r}, not "
                                 f"the tripwire folder {wire!r}")
+            budget = doc_budget_problem(config)
+            if budget:
+                problems.append(budget)
             if problems:
                 raise ProviderError("the Codex reviewer session does no review: "
                                     + "; ".join(problems))
@@ -1317,7 +1353,8 @@ class CodexReviewer:
                                                                "enabled")}
                                   for h in hooks if h.get("source") == "project"],
                 "mcp_servers": server_record(servers),
-                "shell_pythonpath": given, "self_test": self_test}
+                "shell_pythonpath": given,
+                "project_doc_max_bytes": doc_budget(config), "self_test": self_test}
         except BaseException:
             codex.close()
             raise

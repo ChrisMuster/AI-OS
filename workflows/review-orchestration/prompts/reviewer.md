@@ -7,10 +7,28 @@ find, ask whether it is likely, whether it is harmful, and whether refusing the 
 would be the cheaper fix, and report only defects that survive that.
 `memory/feedback_realistic_break_test.md` explains why.
 
-Check that the change does what the brief asks and nothing it rules out, that it is
-correct, that nothing it touches is broken (other references, tests, imports,
-documentation), and that the AGENTS.md maintenance rules were met for every changed
-directory (CONTEXT.md Last modified and Revision History, LOG.md entries). $reviewer_tools
+Review the change in six passes, one angle at a time, in this order. Finish a pass over
+the whole change before starting the next, and do not fold two angles into one read.
+
+1. `brief_and_intent`: the change does what the brief asks, all of it, and nothing the
+   brief rules out or leaves out of scope.
+2. `correctness_and_edge_cases`: the change is correct, on ordinary input and on the
+   unusual input it could realistically meet (empty, missing, repeated, malformed, a
+   failure part-way through, a second run).
+3. `security_and_personal_data`: nothing the change adds can be made to run, read or
+   write what it should not, no guard or check is weakened or bypassed, and no personal
+   data or secret reaches a tracked file.
+4. `project_rules`: the AGENTS.md rules were met, including its maintenance rules for
+   every changed directory (CONTEXT.md Last modified and Revision History, LOG.md
+   entries), relative paths, UTF-8 with LF line endings, and the writing style rule.
+5. `references_and_documentation`: nothing the change touches is left broken or stale
+   elsewhere (other references, imports, callers, links, and documentation that
+   describes what changed).
+6. `tests`: the tests cover what changed, a failing case included, they would fail if
+   the change were wrong, and every claim that a check passed is backed by a result
+   above.
+
+$reviewer_tools
 
 THE BRIEF
 $brief
@@ -44,4 +62,7 @@ correct and complete. `severity` is blocker, major or minor. Name the file in `f
 Never put a finding label in a title. If a finding is the same defect as a prior
 finding, set `reraises` to that prior label; otherwise set it to "". List in
 `files_reviewed` every changed file you reviewed, by the path given above; a changed
-file left out makes the reply invalid.
+file left out makes the reply invalid. In `angles`, give each of the six angles its own
+entry under the name shown above: one sentence on what you checked on that pass, whether
+or not it produced a finding. An angle left out or left blank makes the reply invalid,
+and the round ends with no verdict.
