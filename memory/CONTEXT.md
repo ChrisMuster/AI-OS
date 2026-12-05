@@ -1,6 +1,6 @@
 # Memory
 
-**Last modified:** 2026-12-04
+**Last modified:** 2026-12-05
 
 ## Purpose
 
@@ -36,9 +36,7 @@ N/A. This is a store directory, not a workflow. See the "Project memory" rule in
 
 ## Revision History
 
-Earlier history archived to LOG.md on 2026-12-04.
-- 2026-10-07 - At the user's instruction, `project_update_check_paused.md` was added and indexed in `MEMORY.md`: the update-check staleness reminder and two deferred journal-to-USER.md items stay silent until orchestrator isolation stages S1 to S7 are built. Given its own entry because the one above is committed; the oldest visible entry was archived to LOG.md to keep the section at its cap.
-- 2026-12-01 - Extended the existing Codex Biblio Tools retry memory to cover mid-session transport closures and the user's instruction to investigate every outage; updated its MEMORY.md index entry.
+Earlier history archived to LOG.md on 2026-12-05.
 - 2026-12-01 - Added the confirmed four-hour idle shutdown recurrence and its recovery implication to the Codex Biblio Tools memory.
 - 2026-12-01 - Updated Codex Biblio Tools recovery memory after removal of the idle shutdown; it now distinguishes older server versions from new launches and records that this chat's closed transport still needs a fresh live check.
 - 2026-12-01 - Added the eight-section review brief for the Biblio Tools idle-lifecycle repair, with the code paths, checks and known verification limit for Claude's cross-review round; the oldest Revision History entry was archived to LOG.md. Corrected an earlier entry to keep tracked metadata free of personal names.
@@ -51,3 +49,5 @@ Earlier history archived to LOG.md on 2026-12-04.
 - 2026-12-03 - Added `codex_doc_budget_review_brief.md`, the eight-section brief for the Codex code review of the raised Codex project-instruction budget (`.codex/config.toml`, `.codex/CONTEXT.md`). At the user's request `backlog.md` gained two items, real sub-agents for reviews and research into long-running autonomous agentic builds (Active 23 to 25, guard checked). The oldest Revision History entry was archived to LOG.md. Then `backlog.md` gained the web-research method revamp item (Active 25 to 26, guard checked), and work started on the AGENTS.md restructure: `agents_md_restructure_decision_log.md` and `agents_md_restructure_research_method.md` added and indexed in `MEMORY.md`, then the research's `agents_md_restructure_evidence_ledger.md` and `agents_md_restructure_research_report.md`, also indexed. The Codex cross-review round wrote `codex_doc_budget_review_packet.md`. Its two round-1 findings were repaired and moved to Addressed, the review brief gained the live controls' exact commands, replies and loaded-byte readback, and the restructure decision log gained D5 (supported AIs narrowed to Claude and Codex, Antigravity as a stub) and D6 (where the R1-1 fix lands), with its `MEMORY.md` line updated. The restructure's read-only impact sweep was saved as `agents_md_restructure_impact_sweep.md` and indexed.
 - 2026-12-03 - For retiring the unsupported AIs (restructure decisions D5 to D9), `retire_ais_review_brief.md` was added: the eight-section brief for that change's Codex code review.
 - 2026-12-04 - The `retire_ais` Codex review ran to a clean round 5. Its packet, `retire_ais_review_packet.md`, holds rounds 1 to 4's findings in Addressed, and the brief labels its session count as writer-measured. `backlog.md` gained a reviewer-checkable session count item (guard checked, Active 26 to 27), and the usage-limits memory records the move to Claude Max.
+- 2026-12-04 - For the review-orchestration change before the restructure run (decisions D3 and D6), `review_angles_review_brief.md` was added: the eight-section brief for its Codex code review. The restructure decision log records D3 amended and built, D6 built and its open question closed, and the review-orchestration decision log gained a section on the same change. The oldest Revision History entry was archived to LOG.md.
+- 2026-12-05 - The `review_angles` Codex review ran to a clean round 2. Its packet, `review_angles_review_packet.md`, holds round 1's one finding in Addressed, and the brief records the full-suite run that repaired it. The oldest Revision History entry was archived to LOG.md.
