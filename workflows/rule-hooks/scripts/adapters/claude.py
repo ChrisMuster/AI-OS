@@ -4,6 +4,7 @@
 Claude fires PreToolUse with a stdin JSON payload:
     {"hook_event_name":"PreToolUse","tool_name":"Bash",
      "tool_input":{"command":"..."}, "cwd":"...", ...}
+The PowerShell tool sends the same shape with tool_name "PowerShell".
 Write tools carry tool_input.file_path plus content (Write) / new_string (Edit)
 / edits[].new_string (MultiEdit). The project root is in $CLAUDE_PROJECT_DIR.
 
@@ -18,7 +19,10 @@ from core import Context
 
 BLOCK_EXIT = 2
 
-_SHELL_TOOLS = {"Bash"}
+# PowerShell is a shell tool so that its call reaches the rules at all: rule A5
+# then refuses it by name. Leaving it out of this set is what let a PowerShell
+# command run with no rule consulted.
+_SHELL_TOOLS = {"Bash", "PowerShell"}
 _WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 

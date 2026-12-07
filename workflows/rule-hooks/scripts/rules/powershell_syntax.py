@@ -29,6 +29,11 @@ point of the rule is that the call never runs. The false-positive surface is
 small and bounded by the two narrowings above, and a block ships with the exact
 correct command, so a wrong fire costs one retry.
 
+The rule applies to Claude alone. Its subject is Claude's Bash tool; another
+AI's shell command is not judged, because on Windows Codex's shell is PowerShell
+and a here-string there is correct. On a system where Codex's shell is POSIX a
+here-string fails at the parser as it would anywhere, and nothing here stops it.
+
 Scope is the here-string alone. Other PowerShell-isms (backtick line
 continuation, `$env:VAR`, `Test-Path`) are deliberately out of scope: they are
 not the recurring fault, and each would need its own false-positive analysis.
@@ -39,6 +44,7 @@ import re
 from core import Decision, format_block, strip_heredoc_bodies
 
 RULE_ID = "A8"
+CLAUDE_AI_ID = "claude"
 
 # A PowerShell here-string OPENS with @' or @" as the last thing on the line.
 _OPENER_RE = re.compile(r"(?:^|\s)@(['\"])[ \t]*$", re.MULTILINE)
@@ -51,6 +57,13 @@ _strip_heredoc_bodies = strip_heredoc_bodies
 
 def check(ctx):
     if not ctx.command:
+        return None
+    # Claude only. The fault this rule stops is PowerShell syntax sent to
+    # Claude's Bash tool, which runs POSIX sh. Codex's shell on Windows is
+    # PowerShell, where a here-string is the correct way to pass a multi-line
+    # string; until 2026-12-06 this rule blocked that too and told Codex to use
+    # a heredoc its shell cannot run.
+    if ctx.ai_id != CLAUDE_AI_ID:
         return None
     match = _OPENER_RE.search(_strip_heredoc_bodies(ctx.command))
     if not match:
@@ -68,5 +81,6 @@ def check(ctx):
         "  git commit -F - <<'EOF'\n"
         "  Your message here.\n"
         "  EOF\n"
-        "PowerShell here-strings belong only in an actual PowerShell tool call.",
+        "There is no PowerShell route to fall back on: Claude's PowerShell tool "
+        "is refused by rule A5, so the heredoc is the only form.",
     ))

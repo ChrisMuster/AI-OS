@@ -807,6 +807,435 @@ def check_codex_hook_output() -> dict:
     return judge_codex_hook_output(commands, outputs)
 
 
+# ---------------------------------------------------------------------------
+# Claude hook wiring
+# ---------------------------------------------------------------------------
+# Claude Code offers no request that reports which hooks a session loaded, so
+# this cannot be the live question the Codex trust check asks. It reads what is
+# written: every tool the rule-hooks Claude adapter judges must be named by a
+# PreToolUse matcher that runs the rule hook, every tool such a matcher names
+# must be one the adapter judges, and SessionStart must run the reminder on
+# each of its events. A tool with a matcher on one side only is how Claude's
+# PowerShell tool ran unchecked until 2026-12-05.
+
+CLAUDE_HOOK_CHECK = "Claude hook wiring"
+CLAUDE_SETTINGS = ".claude/settings.json"
+CLAUDE_ADAPTER = "workflows/rule-hooks/scripts/adapters/claude.py"
+CLAUDE_ADAPTER_TOOL_SETS = ("_SHELL_TOOLS", "_WRITE_TOOLS")
+RULE_HOOK_SCRIPT = "workflows/rule-hooks/scripts/run.py"
+# The five sources Claude Code's hooks reference lists for the SessionStart
+# event. The reminder is needed after each: a compacted, cleared or forked
+# session has lost it as surely as a new one. `fork` was added on 2026-12-06
+# from the reference alone; no forked session has been seen firing the hook.
+CLAUDE_SESSION_START_EVENTS = ("startup", "resume", "clear", "compact", "fork")
+
+
+def _claude_adapter_tools(source: str) -> set:
+    """The tool names the Claude adapter judges, read from its source: the
+    string members of its two set literals. Raises ValueError when either set
+    is missing or is not a plain set of strings, so a rewritten adapter is
+    reported rather than read as judging nothing."""
+    import ast
+
+    tree = ast.parse(source)
+    found = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1:
+            continue
+        target = node.targets[0]
+        if isinstance(target, ast.Name) and target.id in CLAUDE_ADAPTER_TOOL_SETS:
+            try:
+                value = ast.literal_eval(node.value)
+            except ValueError as exc:
+                raise ValueError(f"{target.id} is not a literal") from exc
+            if not isinstance(value, (set, frozenset)) or not all(
+                    isinstance(item, str) and item for item in value):
+                raise ValueError(f"{target.id} is not a set of tool names")
+            found[target.id] = set(value)
+    missing = [name for name in CLAUDE_ADAPTER_TOOL_SETS if name not in found]
+    if missing:
+        raise ValueError(f"the adapter does not define {', '.join(missing)}")
+    # The literal is the whole set only while nothing else in the file changes
+    # it. A second binding (assignment, augmented assignment, deletion, a loop
+    # or `with` target, an import) or any attribute or item reached through the
+    # name (`_SHELL_TOOLS.add(...)`, `.update`, `.discard`) is refused rather
+    # than modelled, so a tool added that way is reported and never missed.
+    bindings = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in CLAUDE_ADAPTER_TOOL_SETS:
+            if not isinstance(node.ctx, ast.Load):
+                bindings[node.id] += 1
+        elif isinstance(node, (ast.Attribute, ast.Subscript)):
+            base = node.value
+            if isinstance(base, ast.Name) and base.id in CLAUDE_ADAPTER_TOOL_SETS:
+                raise ValueError(f"{base.id} is changed or read through an attribute "
+                                 "or item after it is defined, so its literal may "
+                                 "not be the whole set")
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                if name in CLAUDE_ADAPTER_TOOL_SETS:
+                    bindings[name] += 1
+        elif isinstance(node, ast.alias):
+            if (node.asname or node.name) in CLAUDE_ADAPTER_TOOL_SETS:
+                bindings[node.asname or node.name] += 1
+    for name in CLAUDE_ADAPTER_TOOL_SETS:
+        if bindings[name] != 1:
+            raise ValueError(f"{name} is bound {bindings[name]} times in the adapter, "
+                             "so its literal may not be the whole set")
+    return set().union(*found.values())
+
+
+CLAUDE_HOOK_SCRIPT_WORD = "$CLAUDE_PROJECT_DIR/" + RULE_HOOK_SCRIPT
+# The same word as it must be written in a hook command: in double quotes, so
+# the shell keeps it whole where the project path holds a space.
+CLAUDE_HOOK_QUOTED_SCRIPT = '"' + CLAUDE_HOOK_SCRIPT_WORD + '"'
+PYTHON_PROGRAMS = ("python", "python3")
+PYTHON_LAUNCHER = "py"
+PYTHON_LAUNCHER_VERSION = "-3"
+
+
+def _program_found(name: str) -> bool:
+    """Whether a program named plainly is found on this machine's PATH."""
+    return shutil.which(name) is not None
+
+
+def _interpreter_problem(before: list):
+    """Why the words in front of a script path are not a way of running it, or
+    None when they are.
+
+    An exact list, not a reading of interpreter options: `python`, `python3`
+    or the `py` launcher, named plainly, with nothing between it and the
+    script, and the launcher's `-3` as the one allowed extra word. Any other
+    word is refused, because an interpreter option can stop the script running
+    at all (`-V` prints a version, `-c` and `-m` run something else) and a list
+    of the options that do so is a list that can be incomplete.
+
+    An interpreter given by a path is refused too, whatever the path: the name
+    at its end says nothing about whether the file is there, and the shipped
+    hooks name `python` plainly. The plain name must then be found on this
+    machine, so a hook naming a program that is not installed is not counted.
+    A legitimate form that is not listed fails the check until it is added
+    here, which is the safe direction for a check that reports coverage.
+    """
+    refused = "the script is not run directly by a Python interpreter named plainly"
+    if not before:
+        return refused
+    program = before[0]
+    if program in PYTHON_PROGRAMS:
+        if len(before) != 1:
+            return refused
+    elif program == PYTHON_LAUNCHER:
+        if before[1:] not in ([], [PYTHON_LAUNCHER_VERSION]):
+            return refused
+    else:
+        return refused
+    if not _program_found(program):
+        return f"its interpreter, {program}, is not found on this machine"
+    return None
+
+
+def _rule_hook_options(command):
+    """How a hook command runs the rule hook script.
+
+    None when it does not name the script at all. A dict of the options given
+    (`ai`, `reinject`) when the command is an interpreter, the script and only
+    options `run.py` takes for a hook. A string saying what was not recognised
+    otherwise: the command names the script but cannot be shown to run it as
+    intended, which the caller reports and never counts as coverage.
+
+    Words are compared whole, so `--ai claude-bad` is an AI named `claude-bad`
+    and `--reinject-bad` is an unrecognised word; neither reads as the option
+    it starts with.
+
+    Every part is matched exactly: the interpreter (`_interpreter_problem`), the
+    script path (CLAUDE_HOOK_SCRIPT_WORD, the project root as Claude Code
+    supplies it and nothing else in front), and the options. The path must
+    also be written as shipped, in double quotes with forward slashes
+    (CLAUDE_HOOK_QUOTED_SCRIPT): unquoted, the shell splits it where the
+    project path holds a space, and a backslash is not a separator to it. A path that only
+    ends in the script's name is refused, since a wrong folder in front of it
+    is a hook that cannot run. A changed hook command therefore fails this
+    check until the check is changed with it.
+    """
+    import shlex
+
+    if not isinstance(command, str):
+        return None
+    text = command.replace("\\", "/")
+    if RULE_HOOK_SCRIPT not in text:
+        return None
+    if "\\" in command:
+        return ("it uses a backslash, which the shell does not read as a path "
+                "separator")
+    if "'" in text:
+        return ("it uses single quotes, inside which the shell does not fill in "
+                "the project path")
+    try:
+        words = shlex.split(text)
+    except ValueError:
+        return "its quoting cannot be read"
+    at = next((index for index, word in enumerate(words)
+               if RULE_HOOK_SCRIPT in word), None)
+    if at is None or not words[at].endswith(RULE_HOOK_SCRIPT):
+        return "the script path is not a word of its own"
+    if words[at] != CLAUDE_HOOK_SCRIPT_WORD:
+        return f"the script path is not exactly {CLAUDE_HOOK_SCRIPT_WORD}"
+    if CLAUDE_HOOK_QUOTED_SCRIPT not in command:
+        return ("the script path is not written in double quotes as "
+                f"{CLAUDE_HOOK_QUOTED_SCRIPT}, so the shell splits it where the "
+                "project path holds a space")
+    problem = _interpreter_problem(words[:at])
+    if problem:
+        return problem
+    options, rest, index = {}, words[at + 1:], 0
+    while index < len(rest):
+        word = rest[index]
+        if word == "--reinject" and "reinject" not in options:
+            options["reinject"] = True
+        elif word == "--ai" and "ai" not in options and index + 1 < len(rest):
+            options["ai"] = rest[index + 1]
+            index += 1
+        elif word.startswith("--ai=") and "ai" not in options:
+            options["ai"] = word[len("--ai="):]
+        else:
+            return f"unrecognised word {word!r}"
+        index += 1
+    return options
+
+
+def _judges_as_claude(options) -> bool:
+    return options == {"ai": "claude"}
+
+
+def _reminds_claude(options) -> bool:
+    return options in ({"reinject": True}, {"reinject": True, "ai": "claude"})
+
+
+CLAUDE_HOOK_ENTRY_KEYS = frozenset({"matcher", "hooks"})
+CLAUDE_HOOK_KEYS = frozenset({"type", "command", "shell", "timeout"})
+CLAUDE_HOOK_SHELL = "bash"
+CLAUDE_HOOK_MIN_TIMEOUT = 5
+
+
+def _hook_setting_problem(entry: dict, hook: dict):
+    """Why a hook that runs the rule hook script cannot be counted, going by
+    its other settings, or None when they are the ones the shipped hooks use.
+
+    An exact list, like the command's: the entry holds `matcher` and `hooks`
+    and nothing else; the hook holds `type`, `command`, `shell` set to `bash`,
+    and optionally a `timeout` of at least CLAUDE_HOOK_MIN_TIMEOUT seconds.
+    Any other setting is refused without asking what it does, because several
+    stop a hook blocking (`if` skips calls, `async` cannot block, another
+    `shell` or `args` changes how the command runs) and a list of those is a
+    list that can be incomplete, or outdated by a later Claude Code.
+    """
+    extra = sorted(str(key) for key in set(entry) - CLAUDE_HOOK_ENTRY_KEYS)
+    if extra:
+        return f"its entry carries {', '.join(extra)}, which this check does not read"
+    extra = sorted(str(key) for key in set(hook) - CLAUDE_HOOK_KEYS)
+    if extra:
+        return f"it carries {', '.join(extra)}, which this check does not read"
+    if hook.get("shell") != CLAUDE_HOOK_SHELL:
+        return f"its shell is not set to {CLAUDE_HOOK_SHELL}"
+    if "timeout" in hook:
+        timeout = hook["timeout"]
+        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                or not timeout >= CLAUDE_HOOK_MIN_TIMEOUT):
+            return (f"its timeout is not a number of at least "
+                    f"{CLAUDE_HOOK_MIN_TIMEOUT} seconds")
+    return None
+
+
+def _claude_hook_entries(hooks: dict, event: str, problems: list) -> list:
+    """The readable entries under one hook event, each as (matcher, runs),
+    where runs holds the options of each command that runs the rule hook script
+    in a recognised way. Anything of the wrong type (the event's value, an
+    entry, its matcher, its `hooks`, a hook) and any command that names the script without
+    being recognised is recorded as a problem rather than iterated or counted,
+    so a mistaken settings edit is reported and never raises."""
+    value = hooks.get(event)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        problems.append(f"hooks.{event} is not a list, so its hooks cannot be read")
+        return []
+    def note(problem):
+        if problem not in problems:
+            problems.append(problem)
+
+    entries = []
+    for entry in value:
+        inner = entry.get("hooks") if isinstance(entry, dict) else None
+        if not isinstance(inner, list):
+            note(f"hooks.{event} holds an entry that is not a matcher with a "
+                 "list of hooks, so it cannot be read")
+            continue
+        if not isinstance(entry.get("matcher"), (str, type(None))):
+            note(f"hooks.{event} holds an entry whose matcher is not text, so "
+                 "it cannot be read")
+            continue
+        options = []
+        for hook in inner:
+            if not isinstance(hook, dict) or (
+                    hook.get("type") == "command"
+                    and not isinstance(hook.get("command"), str)):
+                note(f"hooks.{event} holds a hook that is not an object with a "
+                     "command, so it cannot be read")
+                continue
+            if hook.get("type") != "command":
+                continue
+            found = _rule_hook_options(hook["command"])
+            if found is not None and not isinstance(found, str):
+                found = _hook_setting_problem(entry, hook) or found
+            if isinstance(found, str):
+                note(f"a hooks.{event} command names the rule hook script but "
+                     f"{found}, so it is not counted: {hook['command']}")
+            elif found is not None:
+                options.append(found)
+        entries.append((entry.get("matcher"), options))
+    return entries
+
+
+def _is_exact_matcher(matcher) -> bool:
+    """True when Claude Code reads the matcher as a list of exact names: only
+    letters, digits, `_`, `-`, spaces, `,` and `|`. Any other character puts
+    it on the regular-expression path, which this check does not interpret."""
+    return isinstance(matcher, str) and all(
+        (char.isascii() and char.isalnum()) or char in "_- ,|" for char in matcher)
+
+
+def _matcher_names(matcher):
+    """What a matcher names: (names, names_everything). An absent or empty
+    matcher and `*` name everything; an exact matcher names what it spells out
+    between `|` or `,`, with surrounding spaces dropped, as Claude Code reads
+    it; any other value names nothing."""
+    if matcher in (None, "", "*"):
+        return set(), True
+    if _is_exact_matcher(matcher):
+        names = (name.strip() for name in matcher.replace(",", "|").split("|"))
+        return {name for name in names if name}, False
+    return set(), False
+
+
+def _pattern_problem(event, matcher):
+    """A problem line for a rule hook matcher written as a regular expression,
+    so an uninterpreted pattern is told apart from a tool nothing covers."""
+    return (f"a {event} hook runs the rule hook with the matcher {matcher!r}, "
+            "which Claude Code reads as a regular expression; this check reads "
+            "only lists of exact names, so it is not counted")
+
+
+def judge_claude_hooks(settings: dict, tools: set) -> dict:
+    """Judge `.claude/settings.json` against the tools the adapter judges.
+
+    Checked in both directions. Every tool the adapter judges must be named by
+    a PreToolUse matcher that runs the rule hook, and every tool such a matcher
+    names must be one the adapter judges: the adapter allows a tool it does not
+    know, so a hook that fires for one applies no rule. The reminder must run
+    on every SessionStart event in CLAUDE_SESSION_START_EVENTS.
+
+    A matcher is read as Claude Code reads a list of exact names: joined by
+    `|` or `,`, with optional spaces around each. A matcher holding any other
+    character is a regular expression to Claude Code; it is not interpreted,
+    it covers nothing, and it is reported as a pattern this check does not
+    read, so it can fail a covered tool but never passes an uncovered one.
+
+    `disableAllHooks` set to anything but false in the same file is a FAIL:
+    Claude Code runs none of the hooks the file lists.
+
+    An absent or empty matcher, or `*`, fires for every tool. On PreToolUse
+    that is refused and covers nothing: it names no tool, so the tools it
+    fires for cannot be compared with the tools the adapter judges, and it
+    would go on passing after the adapter stopped judging one of them. On
+    SessionStart it is accepted, since firing the reminder on every start
+    event is the whole requirement and there is nothing to compare.
+    """
+    hooks = settings.get("hooks") if isinstance(settings, dict) else None
+    if not isinstance(hooks, dict):
+        hooks = {}
+    problems = []
+    disabled = settings.get("disableAllHooks", False) if isinstance(settings, dict) else False
+    if disabled is not False:
+        problems.append(f"disableAllHooks is set to {json.dumps(disabled)}, not false, "
+                        "so Claude Code runs none of the hooks this file lists")
+    covered = set()
+    for matcher, runs in _claude_hook_entries(hooks, "PreToolUse", problems):
+        if not any(_judges_as_claude(options) for options in runs):
+            continue
+        if matcher not in (None, "", "*") and not _is_exact_matcher(matcher):
+            problem = _pattern_problem("PreToolUse", matcher)
+            if problem not in problems:
+                problems.append(problem)
+            continue
+        names, everything = _matcher_names(matcher)
+        if everything:
+            problem = ("a PreToolUse hook runs the rule hook with a matcher that "
+                       "names no tool, so the tools it fires for cannot be compared "
+                       "with the tools the Claude adapter judges; it is not counted")
+            if problem not in problems:
+                problems.append(problem)
+            continue
+        covered |= names
+    uncovered = sorted(tools - covered)
+    if uncovered:
+        problems.append("no PreToolUse hook runs the rule hook for "
+                        f"{', '.join(uncovered)}, so those calls reach no rule")
+    unjudged = sorted(covered - tools)
+    if unjudged:
+        problems.append("a PreToolUse hook runs the rule hook for "
+                        f"{', '.join(unjudged)}, which the Claude adapter does not "
+                        "judge, so those calls are allowed with no rule applied")
+    reminded, reminded_all, reminder = set(), False, False
+    for matcher, runs in _claude_hook_entries(hooks, "SessionStart", problems):
+        if not any(_reminds_claude(options) for options in runs):
+            continue
+        if matcher not in (None, "", "*") and not _is_exact_matcher(matcher):
+            problem = _pattern_problem("SessionStart", matcher)
+            if problem not in problems:
+                problems.append(problem)
+            continue
+        reminder = True
+        names, everything = _matcher_names(matcher)
+        reminded_all = reminded_all or everything
+        reminded |= names
+    if not reminder:
+        problems.append("no SessionStart hook runs the rule reminder (--reinject)")
+    elif not reminded_all:
+        unreminded = sorted(set(CLAUDE_SESSION_START_EVENTS) - reminded)
+        if unreminded:
+            problems.append("the rule reminder (--reinject) does not run on these "
+                            f"SessionStart events: {', '.join(unreminded)}")
+    if problems:
+        return {"check": CLAUDE_HOOK_CHECK, "status": "FAIL", "surface": True,
+                "detail": (f"{CLAUDE_SETTINGS}: {'; '.join(problems)}. Fix: restore the "
+                           "hooks section from the committed file. This reads the "
+                           "settings file; it cannot show what a running Claude session "
+                           "has loaded, so confirm the block with a live tool call.")}
+    return {"check": CLAUDE_HOOK_CHECK, "status": "PASS",
+            "detail": (f"{CLAUDE_SETTINGS} runs the rule hook for all {len(tools)} tools "
+                       "the Claude adapter judges and the reminder at session start. "
+                       "This reads the settings file; it cannot show that a running "
+                       "Claude session loaded it.")}
+
+
+def check_claude_hooks() -> dict:
+    """Confirm the Claude rule hooks are written for every tool the adapter
+    judges. Run for every AI, like the Codex checks: the next session to start
+    is the one that has to notice."""
+    try:
+        source = (PROJECT_ROOT / CLAUDE_ADAPTER).read_text(encoding="utf-8")
+        tools = _claude_adapter_tools(source)
+    except (OSError, SyntaxError, ValueError) as exc:
+        return {"check": CLAUDE_HOOK_CHECK, "status": "WARN", "surface": True,
+                "detail": f"Could not read the tools from {CLAUDE_ADAPTER}: {exc}"}
+    try:
+        settings = _load_json(PROJECT_ROOT / CLAUDE_SETTINGS)
+    except (OSError, ValueError) as exc:
+        return {"check": CLAUDE_HOOK_CHECK, "status": "WARN", "surface": True,
+                "detail": f"Could not read {CLAUDE_SETTINGS}: {exc}"}
+    return judge_claude_hooks(settings, tools)
+
+
 def check_mcp_package() -> dict:
     """Check that the mcp Python package is installed."""
     spec = importlib.util.find_spec("mcp")
@@ -1195,6 +1624,7 @@ def run_checks(ai_name: str, dry_run: bool = False) -> list:
             "Git pre-commit hook",
             CODEX_HOOK_CHECK,
             CODEX_HOOK_OUTPUT_CHECK,
+            CLAUDE_HOOK_CHECK,
         ]
         for cf in reqs["config_files"]:
             checks.append(f"Config: {cf}")
@@ -1222,6 +1652,7 @@ def run_checks(ai_name: str, dry_run: bool = False) -> list:
     # whichever session starts next, and that is rarely a Codex one.
     results.append(check_codex_hooks())
     results.append(check_codex_hook_output())
+    results.append(check_claude_hooks())
     results.extend(check_config_files(reqs["config_files"]))
 
     if reqs.get("readiness_blocker"):

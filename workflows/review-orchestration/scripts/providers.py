@@ -142,9 +142,11 @@ CHECK_TOOL_TIMEOUT_SECONDS = 1800
 # arrives ends the turn.
 CHECKS_APPROVAL = "approve"
 CLAUDE_MCP_ENV = {"MCP_TOOL_TIMEOUT": str(CHECK_TOOL_TIMEOUT_SECONDS * 1000)}
-# The tools the project's Claude rule hooks are registered for in
-# `.claude/settings.json`; the Claude builder's callback runs the trusted copy for
-# these and no other (plan 7.6 item 3).
+# The tools for which the Claude builder's callback runs the trusted copy of the
+# project's rule hook, and no other (plan 7.6 item 3). This is the orchestrator's own
+# list, not a copy of `.claude/settings.json`: that file also registers the hook for
+# the PowerShell tool, which a builder never reaches because the run's approver
+# refuses it before any rule hook is consulted.
 CLAUDE_RULE_HOOK_TOOLS = ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit")
 # The Codex reviewer's launch self-test (plan 7.6 item 4, R35-1): standard library
 # only, run through `command/exec` in the read-only sandbox from the frozen folder. It

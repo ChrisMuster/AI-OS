@@ -2,7 +2,7 @@
 
 @AGENTS.md
 
-**Last updated:** 2026-09-05
+**Last updated:** 2026-12-07
 
 ## CRITICAL — Rule compliance
 
@@ -28,24 +28,22 @@ This is used by session-search indexing to tag sessions by AI and by setup verif
 
 ### Shell tools
 
-Book Dragon uses two shell tools in Claude Code: Bash and PowerShell. The rule for which to use is absolute — no discretion, no exceptions.
+Book Dragon uses one shell tool in Claude Code: Bash. Claude Code on Windows also offers a PowerShell tool, and it is not used: rule A5 in the `rule-hooks` workflow [[workflows/rule-hooks/CONTEXT]] blocks every call to it, because the shell rules read commands sent through Bash and a PowerShell command would run with none of them consulted. No discretion, no exceptions.
 
 **Bash — use for all of the following, on every operating system including Windows:**
 - Python execution: `python --version`, `py --version`, `python script.py`
 - Timestamps: `date +"%Y-%m-%dT%H:%M:%S%:z"`
 - Any cross-platform or POSIX-compatible operation
 
-**PowerShell — use only when the operation has no Bash equivalent on Windows:**
-- Windows registry access (`HKLM:\...`, `HKCU:\...`)
-- Windows-specific system management with no POSIX equivalent
+**PowerShell is never called by Claude.** Where an operation has no Bash equivalent on Windows (registry access such as `HKLM:\...` or `HKCU:\...`, or Windows-specific system management), give the user the exact PowerShell command and ask them to run it. Do not add `PowerShell(command)` patterns to the allowlist in `.claude/settings.json`: the hook blocks the call before the allowlist is consulted.
 
-If PowerShell is genuinely required for a task, add the specific `PowerShell(command)` pattern to the allowlist in `.claude/settings.json`. Never add PowerShell entries as a workaround for Python execution or timestamps — those belong in Bash without exception.
+**Windows needs Git Bash while this block is in place.** Claude Code on Windows has a Bash tool only when Git Bash (Git for Windows) is installed; without it, PowerShell is Claude's only shell, and rule A5 blocks it, so Claude could run no command at all. Setup verification does not detect this. The requirement is temporary: it ends when the PowerShell block is lifted.
 
 **Path format in Bash:** Always use forward slashes in Bash commands, script paths, allowlist entries, and configuration files. Never use backslashes in these contexts. Backslashes belong in PowerShell and Windows file explorer only.
 
 **Multi-line strings in Bash:** Use a POSIX heredoc (`<<'EOF' ... EOF`). Never a PowerShell here-string (`@'...'@`), which is not Bash syntax and fails at the shell parser before the command runs. This applies to commit messages in particular, because the PowerShell tool's own documentation demonstrates the here-string form for exactly that job, so the wrong pattern is the one closest to hand at the moment it matters. This is enforced rather than trusted: rule A8 in the `rule-hooks` workflow [[workflows/rule-hooks/CONTEXT]] blocks the call before it runs. If A8 fires, the fix is the heredoc it names, not a workaround.
 
-**Allowlist enforcement:** The allowlist in `.claude/settings.json` uses `Bash(...)` patterns. A PowerShell call to the same command is a different namespace — it will not match and will trigger a permission prompt. This is intentional: the allowlist is the enforcement mechanism, and using the wrong tool defeats it.
+**Allowlist enforcement:** The allowlist in `.claude/settings.json` uses `Bash(...)` patterns, so only Bash commands can match it. A PowerShell call is blocked by rule A5 whatever the command; if A5 fires, the fix is the Bash form of the command, or asking the user to run it, not a workaround.
 
 ### File operations
 
@@ -57,7 +55,7 @@ These are the Claude Code tools that map to the abstract tool references in AGEN
 - **Modify existing files:** Edit tool (preferred — sends only the diff)
 - **Create new files:** Write tool
 - **List directory contents:** Glob tool
-- **Run shell commands:** Bash tool (default) or PowerShell tool (see shell rules above)
+- **Run shell commands:** Bash tool (the PowerShell tool is blocked; see shell rules above)
 
 **This is enforced, not trusted.** Rule A3 in the `rule-hooks` workflow [[workflows/rule-hooks/CONTEXT]] blocks a shell command that reads a file with `cat`, `sed`, `find`, `grep`, `head` or `tail` when the command names a file that actually exists, which is the test that separates reading a file from filtering a command's output: `build | grep pattern` has no dedicated-tool equivalent and stays allowed. A wrapper, a shell keyword, a substitution or a `sh -c` string does not get around it. One allowance: a search whose pattern is a byte or control-character escape (`$'\r'`, `\t`, `\x0d`) is allowed and logged, because the dedicated tools cannot express it and this project's own rules require byte-level checks for line endings and encoding. Rule A9 blocks the matching write: inline interpreter code (after `-c`, or in a heredoc the interpreter opened) that writes a markdown file or `.env`. If either fires, the fix is the tool named in the block message, not a way around it.
 

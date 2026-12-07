@@ -1,6 +1,6 @@
 # Book Dragon — AI Setup Guide
 
-**Last updated:** 2026-12-03 (supported AIs narrowed to Claude and Codex)
+**Last updated:** 2026-12-07 (Git Bash stated as a Windows requirement for Claude)
 
 This file is the single reference for setting up Book Dragon with a supported AI. It covers what each AI needs, how to verify setup, and how to fix common issues.
 
@@ -138,7 +138,7 @@ The scheduler is PID-file-guarded - only one instance runs at a time. It auto-te
 | AI identity | `Claude Code` or `Claude Cowork` (auto-detected by product) |
 
 **Setup steps:**
-1. Ensure Python 3.14+ is installed.
+1. Ensure Python 3.14+ is installed. On Windows, also ensure Git Bash (Git for Windows) is installed: Claude Code has a Bash tool only when it is, and the project's hooks block Claude's PowerShell tool, so without Git Bash Claude can run no command. Setup verification does not detect a missing Git Bash. This requirement lasts only while the PowerShell block does.
 2. Run the canonical project setup command.
 3. Open the project in Claude Code or Claude Cowork. Both read `CLAUDE.md` and `AGENTS.md` automatically.
 4. The first session triggers first-run initialisation (creates `USER.md`, `LOG.md` files, etc.).

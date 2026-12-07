@@ -3405,6 +3405,34 @@ class TestA8PowerShellHereString(unittest.TestCase):
         self.assertIn("heredoc", text)
         self.assertIn("powershell", text)
 
+    def test_block_message_does_not_offer_the_powershell_tool_as_a_route(self):
+        # Until 2026-12-06 the message ended by saying a here-string belongs in
+        # an actual PowerShell tool call, which rule A5 refuses.
+        block, _ = decision_for(shell_ctx(self.FAILING_COMMIT))
+        self.assertNotIn("belong only in an actual PowerShell tool call", block.reason)
+        self.assertIn("refused by rule A5", block.reason)
+
+    def test_a_codex_here_string_is_not_judged(self):
+        # R2-4: Codex's shell on Windows is PowerShell, where this syntax is
+        # correct. Until 2026-12-06 A8 blocked it and named a heredoc.
+        for command in (self.FAILING_COMMIT, 'git commit -m @"\nmessage\n"@'):
+            with self.subTest(command=command):
+                block, _ = decision_for(shell_ctx(command, ai="codex"))
+                self.assertIsNone(block)
+
+    def test_a_codex_here_string_passes_the_real_codex_adapter(self):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "shell",
+                   "tool_input": {"command": self.FAILING_COMMIT}}
+        ctx = codex_adapter.parse_event(payload, PROJECT_ROOT)
+        self.assertIsNotNone(ctx, "the Codex adapter did not read the event")
+        self.assertEqual(ctx.ai_id, "codex")
+        self.assertIsNone(decision_for(ctx)[0])
+
+    def test_the_other_shell_rules_still_judge_codex(self):
+        block, _ = decision_for(shell_ctx("rm -rf workflows", ai="codex"))
+        self.assertIsNotNone(block)
+        self.assertEqual(block.rule, "A6")
+
     # --- false-positive guards ---
     def test_allows_the_correct_heredoc_form(self):
         block, _ = decision_for(shell_ctx(
@@ -3891,6 +3919,415 @@ class TestCwdIndependence(unittest.TestCase):
         hook_output = payload["hookSpecificOutput"]
         self.assertEqual(hook_output["permissionDecision"], "deny")
         self.assertIn("BLOCKED", hook_output["permissionDecisionReason"])
+
+
+CLAUDE_SETTINGS = PROJECT_ROOT / ".claude" / "settings.json"
+
+
+def claude_matcher_tools(matcher):
+    """The tool names one Claude matcher names, read as Claude Code reads it.
+
+    A matcher made only of letters, digits, `_`, `-`, spaces, `,` and `|` is a
+    list of exact names separated by `|` or `,`, with optional spaces around
+    each name. Anything else is a regular expression: it is returned whole, as
+    the one "name" it is, so it equals no real tool and a comparison against
+    the adapter's tools fails rather than guessing what the pattern matches.
+    The setup check (`verify.py`) reads the same grammar; the two are kept in
+    step by `test_claude_matcher_lists_are_read_as_claude_reads_them`.
+    """
+    if not isinstance(matcher, str):
+        return set()
+    exact = all((char.isascii() and char.isalnum()) or char in "_- ,|"
+                for char in matcher)
+    if not exact:
+        return {matcher}
+    names = (name.strip() for name in matcher.replace(",", "|").split("|"))
+    return {name for name in names if name}
+
+
+def claude_hook_entries(event, settings=None):
+    """`.claude/settings.json`'s entries for one hook event, as
+    (tools the matcher names, the entry's commands). `settings` stands in for
+    the shipped file so a test can try another spelling of it."""
+    if settings is None:
+        settings = json.loads(CLAUDE_SETTINGS.read_text(encoding="utf-8"))
+    entries = []
+    for entry in settings.get("hooks", {}).get(event, []):
+        tools = claude_matcher_tools(entry.get("matcher", ""))
+        commands = [hook.get("command", "") for hook in entry.get("hooks", [])]
+        entries.append((tools, commands))
+    return entries
+
+
+def _codex_launch(script, *args):
+    """A Codex hook command exactly as `.codex/config.toml` writes it: find the
+    git root, then exec the script under the same interpreter with `args`."""
+    parts = "".join(", " + repr(part) for part in script.split("/"))
+    options = "".join(", " + repr(arg) for arg in args)
+    return ("python -c \"import os,subprocess,sys; "
+            "root=subprocess.check_output(['git','rev-parse','--show-toplevel'], "
+            "text=True).strip(); os.execv(sys.executable, [sys.executable, "
+            f"os.path.join(root{parts}){options}])\"")
+
+
+def _codex_hook(command):
+    return {"hooks": [{"type": "command", "command": command}]}
+
+
+_CODEX_RULE_HOOK = "workflows/rule-hooks/scripts/run.py"
+
+# The whole `hooks` table of `.codex/config.toml`, as shipped. The Codex half of
+# the parity tests does not work out what a hook setting means: four review
+# rounds running (11 to 14) each found one more setting or spelling the tests
+# did not model (an older tool name, a launcher that runs nothing,
+# `command_windows`, `async`, a matcher written as a pattern). So the table is
+# held to this copy, key for key. Any edit to Codex's hooks fails
+# `test_codex_hooks_are_exactly_the_shipped_ones` until this copy is changed
+# with it, which is a deliberate act, as Codex's own re-approval of a changed
+# hook is. A harmless edit fails too; that is the price, and it is accepted.
+EXPECTED_CODEX_HOOKS = {
+    "Stop": [_codex_hook(_codex_launch(
+        "workflows/session-search/scripts/index.py", "--codex-stop-hook"))],
+    "PreToolUse": [
+        {"matcher": "Bash",
+         **_codex_hook(_codex_launch(_CODEX_RULE_HOOK, "--ai", "codex"))},
+        {"matcher": "apply_patch",
+         **_codex_hook(_codex_launch(_CODEX_RULE_HOOK, "--ai", "codex"))},
+    ],
+    "SessionStart": [_codex_hook(_codex_launch(
+        _CODEX_RULE_HOOK, "--reinject", "--ai", "codex"))],
+}
+
+
+def codex_hooks_table(text=None):
+    """The `hooks` table of `.codex/config.toml`, or of `text` when given."""
+    import tomllib
+    if text is None:
+        text = CODEX_CONFIG.read_text(encoding="utf-8")
+    return tomllib.loads(text).get("hooks", {})
+
+
+def codex_hook_entries(event):
+    """`.codex/config.toml`'s entries for one hook event, in the same shape."""
+    import tomllib
+    config = tomllib.loads(CODEX_CONFIG.read_text(encoding="utf-8"))
+    entries = []
+    for entry in config.get("hooks", {}).get(event, []):
+        tools = {tool for tool in (entry.get("matcher") or "").split("|") if tool}
+        commands = [hook.get("command", "") for hook in entry.get("hooks", [])]
+        entries.append((tools, commands))
+    return entries
+
+
+# One event per live Codex tool name that the rules must refuse: A6 for the
+# shell, the `.env` write block for a patch. Safe strings; nothing is run.
+CODEX_BLOCKED_INPUTS = {
+    "Bash": {"command": "rm -rf x"},
+    "apply_patch": {
+        "command": "*** Begin Patch\n*** Add File: .env\n+X=1\n*** End Patch\n"},
+}
+
+
+def codex_hook_verdict(command, tool):
+    """What one Codex hook command answers when it is really run.
+
+    The command is launched the way the config writes it, with an event for
+    `tool` that the rules must refuse on stdin. Returns the permission decision
+    it prints (`deny` when the rule hook ran and blocked), or None when it
+    printed no decision: a launcher that never reaches the rule hook answers
+    nothing, which Codex reads as allow.
+    """
+    event = {"hook_event_name": "PreToolUse", "tool_name": tool,
+             "tool_input": CODEX_BLOCKED_INPUTS[tool], "cwd": str(PROJECT_ROOT)}
+    result = subprocess.run(
+        command, input=json.dumps(event), capture_output=True,
+        encoding="utf-8", shell=True, cwd=PROJECT_ROOT)
+    try:
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def hooked_tools(entries):
+    return set().union(*(tools for tools, _commands in entries)) if entries else set()
+
+
+def categories_reached(adapter, tools):
+    """The rule categories an AI's hooked tools reach, asked of its adapter."""
+    reached = set()
+    for tool in tools:
+        ctx = adapter.parse_event(
+            {"tool_name": tool,
+             "tool_input": {"command": "git status", "file_path": "notes.txt",
+                            "content": "x"}},
+            PROJECT_ROOT)
+        if ctx is not None:
+            reached.add(ctx.category)
+    return reached
+
+
+class TestA5PowerShellTool(unittest.TestCase):
+    """A5: Claude's PowerShell tool is refused by name.
+
+    Measured on 2026-12-05 before the rule existed: a PowerShell event carrying
+    `rm -rf workflows` or `echo x >> LOG.md` left run.py with exit 0, because
+    the adapter knew no such tool and returned no Context. The rule judges the
+    tool and never the command, so the controls matter as much as the blocks:
+    the same commands through Bash must be judged as they always were, and a
+    tool that is not a shell must stay unguarded.
+    """
+
+    def _event(self, tool, command):
+        return {"hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_input": {"command": command}}
+
+    def _ctx(self, tool, command):
+        return claude_adapter.parse_event(self._event(tool, command), PROJECT_ROOT)
+
+    def test_the_adapter_reads_a_powershell_call_as_a_shell_call(self):
+        ctx = self._ctx("PowerShell", "Get-Date")
+        self.assertIsNotNone(ctx, "the PowerShell tool reached no rule")
+        self.assertEqual(ctx.category, "shell")
+        self.assertEqual(ctx.tool_name, "PowerShell")
+        self.assertEqual(ctx.command, "Get-Date")
+
+    def test_any_powershell_call_is_blocked_by_a5(self):
+        for command in ("Get-Date", "rm -rf workflows", "echo x >> LOG.md",
+                        "Remove-Item -Recurse -Force workflows",
+                        "Set-Content .env 'X=1'", ""):
+            with self.subTest(command=command):
+                block, _ = decision_for(self._ctx("PowerShell", command))
+                self.assertIsNotNone(block, command)
+                self.assertEqual(block.rule, "A5", block.reason)
+
+    def test_the_message_names_bash_and_the_by_hand_route(self):
+        block, _ = decision_for(self._ctx("PowerShell", "Get-Date"))
+        self.assertIn("Bash tool", block.reason)
+        self.assertIn("ask them to run it", block.reason)
+
+    def test_control_the_same_commands_through_bash_are_judged_as_before(self):
+        allowed, _ = decision_for(self._ctx("Bash", "git status"))
+        self.assertIsNone(allowed, allowed and allowed.reason)
+        blocked, _ = decision_for(self._ctx("Bash", "rm -rf workflows"))
+        self.assertEqual(blocked.rule, "A6", blocked.reason)
+
+    def test_control_codex_powershell_commands_are_not_refused_by_tool(self):
+        # Codex's shell is PowerShell and arrives under its own tool names. A5
+        # keys on Claude's tool name, so Codex's recommended read still passes.
+        for tool in sorted(codex_adapter._SHELL_TOOLS):
+            with self.subTest(tool=tool):
+                ctx = codex_adapter.parse_event(
+                    {"tool_name": tool,
+                     "tool_input": {"command": "Get-Content -Encoding UTF8 README.md"},
+                     "cwd": str(PROJECT_ROOT)}, PROJECT_ROOT)
+                block, _ = decision_for(ctx)
+                self.assertIsNone(block, block and block.reason)
+
+    def test_control_a_tool_that_is_not_a_shell_stays_unguarded(self):
+        self.assertIsNone(self._ctx("WebFetch", "Get-Date"))
+
+    def test_end_to_end_exit_2_names_the_tool(self):
+        result = subprocess.run(
+            [sys.executable, str(RUN_PY), "--ai", "claude"],
+            input=json.dumps(self._event("PowerShell", "Get-Date")),
+            capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("PowerShell tool", result.stderr)
+        control = subprocess.run(
+            [sys.executable, str(RUN_PY), "--ai", "claude"],
+            input=json.dumps(self._event("Bash", "git status")),
+            capture_output=True, encoding="utf-8")
+        self.assertEqual(control.returncode, 0, control.stderr)
+
+
+class TestHookWiringParity(unittest.TestCase):
+    """The two AIs' hook wiring covers the same ground.
+
+    The rules are shared, so they cannot differ between Claude and Codex. What
+    can differ is which tools each AI's settings hand to them, and that is
+    where the PowerShell gap lived: a shell tool on one side with no hook. These
+    tests read the shipped `.claude/settings.json` and `.codex/config.toml`.
+    They prove what is written, not that either AI has loaded it.
+    """
+
+    def test_claude_hooks_exactly_the_tools_its_adapter_reads(self):
+        # A tool the adapter reads but no matcher names is never sent to the
+        # hook; a matcher naming a tool the adapter does not read is a hook that
+        # fires and judges nothing. Either way a tool looks covered and is not.
+        known = claude_adapter._SHELL_TOOLS | claude_adapter._WRITE_TOOLS
+        self.assertEqual(hooked_tools(claude_hook_entries("PreToolUse")), known)
+
+    def test_codex_hooks_only_tools_its_adapter_reads(self):
+        # The Codex adapter keeps older tool names it no longer receives, so
+        # this is a subset where Claude's is an equality.
+        hooked = hooked_tools(codex_hook_entries("PreToolUse"))
+        known = codex_adapter._SHELL_TOOLS | codex_adapter._PATCH_TOOLS
+        self.assertTrue(hooked, "Codex has no PreToolUse hook")
+        self.assertLessEqual(hooked, known)
+
+    def test_codex_hooks_are_exactly_the_shipped_ones(self):
+        # Key for key, value for value. See EXPECTED_CODEX_HOOKS for why this
+        # is an exact copy and not a reading of what the settings mean.
+        self.maxDiff = None
+        self.assertEqual(codex_hooks_table(), EXPECTED_CODEX_HOOKS)
+
+    def test_every_known_way_to_weaken_a_codex_hook_breaks_the_match(self):
+        # Armed against itself: each edit below is one a review round showed
+        # the older, meaning-reading tests let through. Each is made to the
+        # shipped text and each must leave a table that no longer matches.
+        shipped = CODEX_CONFIG.read_text(encoding="utf-8")
+        self.assertEqual(codex_hooks_table(shipped), EXPECTED_CODEX_HOOKS)
+        patch_command = ("'workflows', 'rule-hooks', 'scripts', 'run.py'), "
+                         "'--ai', 'codex'])\\\"\"")
+        self.assertEqual(shipped.count(patch_command), 2)
+        edits = {
+            "an older shell name (R11-1)":
+                ('matcher = "Bash"', 'matcher = "exec"'),
+            "an older edit name (R12-1)":
+                ('matcher = "apply_patch"', 'matcher = "edit"'),
+            "a launcher that runs nothing (R13-1)":
+                ('command = "python -c ', 'command = "python -V -c '),
+            "a Windows override (R14-1)":
+                (patch_command,
+                 patch_command + '\ncommand_windows = "python -V"'),
+            "a hook that cannot block (R14-1)":
+                (patch_command, patch_command + "\nasync = true"),
+            "a matcher written as a pattern (R14-2)":
+                ('matcher = "Bash"', 'matcher = "^Bash$"'),
+            "a matcher removed":
+                ('matcher = "apply_patch"\n', ""),
+            "a second command on an entry":
+                (patch_command,
+                 patch_command + '\n[[hooks.PreToolUse.hooks]]\n'
+                 'type = "command"\ncommand = "python -V"'),
+            "a new hooked event":
+                ("[[hooks.SessionStart]]",
+                 '[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\n'
+                 'type = "command"\ncommand = "python -V"\n\n'
+                 "[[hooks.SessionStart]]"),
+        }
+        for name, (old, new) in edits.items():
+            with self.subTest(edit=name):
+                self.assertIn(old, shipped)
+                edited = shipped.replace(old, new, 1)
+                self.assertNotEqual(codex_hooks_table(edited),
+                                    EXPECTED_CODEX_HOOKS)
+
+    def test_a_comment_or_a_setting_outside_the_hooks_keeps_the_match(self):
+        # Control: the copy covers the hooks table and nothing else, so an
+        # edit elsewhere in the file is not a hook change.
+        shipped = CODEX_CONFIG.read_text(encoding="utf-8")
+        edited = shipped.replace("[[hooks.Stop]]", "# a note\n[[hooks.Stop]]", 1)
+        edited = edited.replace("startup_timeout_sec = 90",
+                                "startup_timeout_sec = 91", 1)
+        self.assertNotEqual(edited, shipped)
+        self.assertEqual(codex_hooks_table(edited), EXPECTED_CODEX_HOOKS)
+
+    def test_claude_matcher_lists_are_read_as_claude_reads_them(self):
+        # Claude Code separates exact names with `|` or `,`, spaces optional.
+        # The setup check accepts every one of these spellings, so this test
+        # must read them the same way or the two disagree about one file.
+        for matcher in ("Bash|PowerShell", "Bash,PowerShell", "Bash, PowerShell",
+                        " Bash | PowerShell ", "Bash,|PowerShell"):
+            with self.subTest(matcher=matcher):
+                self.assertEqual(claude_matcher_tools(matcher), {"Bash", "PowerShell"})
+        self.assertEqual(claude_matcher_tools(""), set())
+        self.assertEqual(claude_matcher_tools(None), set())
+
+    def test_a_comma_list_in_the_settings_passes_the_claude_comparison(self):
+        known = claude_adapter._SHELL_TOOLS | claude_adapter._WRITE_TOOLS
+        shell = ", ".join(sorted(claude_adapter._SHELL_TOOLS))
+        write = ",".join(sorted(claude_adapter._WRITE_TOOLS))
+        settings = {"hooks": {"PreToolUse": [
+            {"matcher": shell, "hooks": [{"command": "x"}]},
+            {"matcher": write, "hooks": [{"command": "x"}]}]}}
+        self.assertEqual(
+            hooked_tools(claude_hook_entries("PreToolUse", settings)), known)
+
+    def test_a_pattern_matcher_fails_the_claude_comparison(self):
+        # A regular expression is not read as a list of names, so it cannot
+        # stand in for the tools it might match.
+        known = claude_adapter._SHELL_TOOLS | claude_adapter._WRITE_TOOLS
+        settings = {"hooks": {"PreToolUse": [
+            {"matcher": ".*", "hooks": [{"command": "x"}]}]}}
+        self.assertEqual(claude_matcher_tools("Bash.*"), {"Bash.*"})
+        self.assertNotEqual(
+            hooked_tools(claude_hook_entries("PreToolUse", settings)), known)
+
+    def test_both_ais_reach_the_shell_and_the_write_rules(self):
+        claude = categories_reached(
+            claude_adapter, hooked_tools(claude_hook_entries("PreToolUse")))
+        codex = categories_reached(
+            codex_adapter, hooked_tools(codex_hook_entries("PreToolUse")))
+        self.assertEqual(claude, {"shell", "write"})
+        self.assertEqual(codex, claude)
+
+    def test_the_category_comparison_can_fail(self):
+        # Armed against itself: wiring with the edit tools dropped, or the
+        # shell dropped, reaches fewer categories than the shipped wiring.
+        self.assertEqual(categories_reached(claude_adapter, {"Bash"}), {"shell"})
+        self.assertEqual(categories_reached(codex_adapter, {"apply_patch"}), {"write"})
+        self.assertEqual(categories_reached(claude_adapter, {"WebFetch"}), set())
+
+    def test_every_hooked_tool_runs_the_rule_hook_as_its_own_ai(self):
+        for ai, entries, flag in (
+                ("claude", claude_hook_entries("PreToolUse"), "--ai claude"),
+                ("codex", codex_hook_entries("PreToolUse"), "'--ai', 'codex'")):
+            for tools, commands in entries:
+                with self.subTest(ai=ai, tools=sorted(tools)):
+                    rule_hook = [c for c in commands
+                                 if "rule-hooks" in c and "run.py" in c and flag in c]
+                    self.assertTrue(rule_hook, f"{sorted(tools)} run no rule hook")
+
+    def test_every_shipped_codex_hook_command_blocks_when_run(self):
+        # The test above reads the command's text. This one runs it: every
+        # command on every Codex PreToolUse entry, for every tool its matcher
+        # names, with an event the rules must refuse.
+        entries = codex_hook_entries("PreToolUse")
+        self.assertTrue(entries, "Codex has no PreToolUse hook")
+        for tools, commands in entries:
+            self.assertTrue(commands, f"{sorted(tools)} run no command")
+            for tool in sorted(tools):
+                self.assertIn(tool, CODEX_BLOCKED_INPUTS,
+                              f"no blocking event is written for {tool}")
+                for command in commands:
+                    with self.subTest(tool=tool):
+                        self.assertEqual(codex_hook_verdict(command, tool), "deny")
+
+    def test_a_codex_launcher_that_never_runs_the_hook_is_refused(self):
+        # Armed against itself: `python -V -c ...` prints a version and runs
+        # nothing. Its text still holds every word the text test looks for,
+        # so only running it shows the edit hook judges nothing.
+        shipped = [command for tools, commands in codex_hook_entries("PreToolUse")
+                   if "apply_patch" in tools for command in commands]
+        self.assertEqual(len(shipped), 1, shipped)
+        self.assertIn("python -c ", shipped[0])
+        broken = shipped[0].replace("python -c ", "python -V -c ", 1)
+        for word in ("rule-hooks", "run.py", "'--ai', 'codex'"):
+            self.assertIn(word, broken)
+        self.assertIsNone(codex_hook_verdict(broken, "apply_patch"))
+        self.assertEqual(codex_hook_verdict(shipped[0], "apply_patch"), "deny")
+
+    def test_every_claude_shell_tool_other_than_bash_is_refused(self):
+        # The rules read one grammar. A second Claude shell tool added to the
+        # adapter must be refused by a rule or read by one; this fails if a
+        # harmless command through it is simply allowed.
+        for tool in sorted(claude_adapter._SHELL_TOOLS - {"Bash"}):
+            with self.subTest(tool=tool):
+                ctx = claude_adapter.parse_event(
+                    {"tool_name": tool, "tool_input": {"command": "git status"}},
+                    PROJECT_ROOT)
+                block, _ = decision_for(ctx)
+                self.assertIsNotNone(block, f"{tool} runs unread")
+
+    def test_both_ais_reinject_the_reminder_at_session_start(self):
+        for ai, entries in (("claude", claude_hook_entries("SessionStart")),
+                            ("codex", codex_hook_entries("SessionStart"))):
+            with self.subTest(ai=ai):
+                commands = [c for _tools, cmds in entries for c in cmds]
+                self.assertTrue(
+                    any("rule-hooks" in c and "--reinject" in c for c in commands),
+                    f"{ai} has no SessionStart reminder hook")
 
 
 class TestRoundFive(unittest.TestCase):
