@@ -1,6 +1,6 @@
 # Memory
 
-**Last modified:** 2026-12-05
+**Last modified:** 2026-12-07
 
 ## Purpose
 
@@ -36,10 +36,7 @@ N/A. This is a store directory, not a workflow. See the "Project memory" rule in
 
 ## Revision History
 
-Earlier history archived to LOG.md on 2026-12-05.
-- 2026-12-01 - Added the confirmed four-hour idle shutdown recurrence and its recovery implication to the Codex Biblio Tools memory.
-- 2026-12-01 - Updated Codex Biblio Tools recovery memory after removal of the idle shutdown; it now distinguishes older server versions from new launches and records that this chat's closed transport still needs a fresh live check.
-- 2026-12-01 - Added the eight-section review brief for the Biblio Tools idle-lifecycle repair, with the code paths, checks and known verification limit for Claude's cross-review round; the oldest Revision History entry was archived to LOG.md. Corrected an earlier entry to keep tracked metadata free of personal names.
+Earlier history archived to LOG.md on 2026-12-07.
 - 2026-12-01 - Claude's first cross-review of the Biblio Tools idle-lifecycle repair created a review packet and restorable diff and patch in memory. The round returned three findings; the oldest Revision History entry was archived to LOG.md.
 - 2026-12-01 - Claude R1 repairs updated the orphan-process cleanup guidance, the mcp 2 D1 decision log, Codex Biblio recovery memory and its MEMORY.md index line to reflect client-pipe cleanup and the removed idle timeout. The review packet records all three repairs, and the review brief includes the new checks and current results. The oldest Revision History entry was archived to LOG.md.
 - 2026-12-01 - Claude R2 reviewed the Biblio Tools idle-lifecycle repair clean; the round wrote its capture and report in memory. The oldest Revision History entry was archived to LOG.md.
@@ -51,3 +48,6 @@ Earlier history archived to LOG.md on 2026-12-05.
 - 2026-12-04 - The `retire_ais` Codex review ran to a clean round 5. Its packet, `retire_ais_review_packet.md`, holds rounds 1 to 4's findings in Addressed, and the brief labels its session count as writer-measured. `backlog.md` gained a reviewer-checkable session count item (guard checked, Active 26 to 27), and the usage-limits memory records the move to Claude Max.
 - 2026-12-04 - For the review-orchestration change before the restructure run (decisions D3 and D6), `review_angles_review_brief.md` was added: the eight-section brief for its Codex code review. The restructure decision log records D3 amended and built, D6 built and its open question closed, and the review-orchestration decision log gained a section on the same change. The oldest Revision History entry was archived to LOG.md.
 - 2026-12-05 - The `review_angles` Codex review ran to a clean round 2. Its packet, `review_angles_review_packet.md`, holds round 1's one finding in Addressed, and the brief records the full-suite run that repaired it. The oldest Revision History entry was archived to LOG.md.
+- 2026-12-05 - `backlog.md` gained two items at the user's request, a second ask when a review reply leaves out an angle and PowerShell-native command coverage for the shell rules (Active 27 to 29, guard checked each time). For the hook parity change, `hook_parity_review_brief.md` was added, the eight-section brief for its Codex code review, and the restructure decision log gained D10 (the agreed shape of the split, with hook parity closed first). The oldest Revision History entry was archived to LOG.md.
+- 2026-12-06 - The oldest Revision History entry was archived to LOG.md. The `hook_parity` Codex review's first round wrote `hook_parity_review_packet.md`; its four findings were repaired and moved to Addressed, the brief gained the three paths the repairs touched, and the PowerShell-native rules item in `backlog.md` now also covers lifting the PowerShell tool block (guard checked, Active unchanged at 29). Round 2's five findings were then repaired and moved to Addressed in the packet, and the brief records them. Round 3's two findings were handled the same way, and then round 4's two, round 5's two and round 6's two, round 7's one, round 8's two, round 9's one and round 10's two.
+- 2026-12-07 - Round 11 of the `hook_parity` review returned three findings. Two were repaired and the third recorded as a known, temporary limit with a documented prerequisite; all three moved to Addressed in the packet, and the brief records them and gained one path under review. The item in `backlog.md` that lifts the PowerShell tool block now also says to remove the prerequisite notes (guard checked, Active unchanged at 29). The oldest Revision History entry was archived to LOG.md. Round 12's one finding was then repaired and moved to Addressed, and the brief records it; round 13's one was handled the same way. Round 14's two findings were closed by a re-plan the user chose, recorded in the packet and the brief. Round 15 then reviewed the change clean and wrote its capture in memory. A feedback memory on repairing review rounds without asking each time was added and indexed in `MEMORY.md`.
