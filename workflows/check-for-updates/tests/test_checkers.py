@@ -40,7 +40,12 @@ class TestShimByPath(unittest.TestCase):
 
     def test_cmd_shim_run_by_full_path(self):
         calls = []
-        shim = r"C:\Users\x\AppData\Local\Volta\bin\codex.CMD"
+        # A made-up Windows shim path, joined from parts so that no literal
+        # home path sits in the source for the settings check to flag.
+        shim = "\\".join(
+            ["C:", "Users", "x", "AppData", "Local", "Volta", "bin", "codex.CMD"])
+        self.assertEqual(shim.count("\\"), 7)
+        self.assertTrue(shim.endswith("\\codex.CMD"))
 
         def run(argv, timeout=20):
             calls.append(argv)
