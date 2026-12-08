@@ -1,6 +1,6 @@
 # Review Orchestration
 
-**Last modified:** 2026-12-04
+**Last modified:** 2026-12-07
 
 ## Purpose
 Replaces the manual relay between two AIs with a run the user starts from Book Dragon: both AIs plan a task independently from one brief, the plans are merged, then one AI builds while the other reviews, in rounds that repeat automatically until a stop reason is reached. The orchestrator is a script that hands out every task and moves results between the AIs; the user assigns every role and keeps every git decision.
@@ -62,7 +62,7 @@ Measuring the review step (A5, plan 10.8), only at the user's direction:
 Conversation cross-review (A6), through the starter's `--review` form, when the user says go after the AI announces finished work as ready for review (the announce-then-go rule in `AGENTS.md` [[AGENTS]]), or on a cross-review trigger phrase. With nothing finished in the conversation to review, the AI says so and starts nothing. The AI running the command names the other AI as reviewer, and passes `--allow-paid` or `--reset-confirmed` only on the user's word for that round. The shared review process is `memory/review_process.md`.
 1. Write the eight-section `memory/<item>_review_brief.md` and address every open finding in the packet with its dated Repair line.
 2. Run `start.py --review <review-brief> --reviewer claude|codex --git-dir <personal repository>` for one round, or add `--build-ready` to check a clean plan review's five links without writing.
-3. Read the result and round record, repair findings as the user directs, and repeat until a clean round. A round captures only in the personal repository.
+3. Read the result and round record, repair routine findings and start the next round without asking, and repeat until a clean round. Bring the user any finding that is significant, could be dangerous or make the project worse, could decide the direction of the project, or is something only the user can do, and wait for the user's decision before repairing it or running another round. List the decisions made at the end. A round captures only in the personal repository.
 4. Append LOG.md with a completion or failure entry.
 
 ## Dependencies
@@ -102,8 +102,7 @@ Conversation cross-review (A6), through the starter's `--review` form, when the 
 - The Codex instruction limit is one number held in two places, `scripts/providers.py` and `.codex/config.toml`, and `AGENTS.md` [[AGENTS]] must stay under it. A test holds the two equal and fails once `AGENTS.md` [[AGENTS]] reaches the limit, which is when to raise both or shrink the file.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-12-04.
-- 2026-11-14 - A5 closed: the first measurement ran (`runs/measure-20261114-033507-b149/`, 24 sessions, four manual resumes past an intermittent git object-write refusal now on the backlog) and was scored from the judges' proposals at the user's decision. The default reviewers are kept. Measuring an alternative model (Astra, or a stronger Claude model) waits until the user upgrades his subscriptions, at his decision. Purpose's A5 sentence updated. The oldest Revision History entry was archived to LOG.md.
+Earlier history archived to LOG.md on 2026-12-07.
 - 2026-11-17 - A6 conversation cross-review mode added under scripts, prompts and tests. Purpose, Contents, Outputs, Steps, Dependencies and Known Issues updated; oldest history archived to LOG.md.
 - 2026-11-17 - Review round 6: the dry run's Checks exclusion now works with Windows paths. Dependencies updated; oldest history archived to LOG.md. An earlier archive note is restored in full there.
 - 2026-11-17 - Review round 7: the root log's unsupported historical action label was superseded by an allowed-action correction. The oldest history entry was archived in full to LOG.md.
@@ -117,3 +116,4 @@ Earlier history archived to LOG.md on 2026-12-04.
 - 2026-11-26 - `requirements.txt` declares `openai-codex-cli-bin==0.170.0` below the Codex SDK pin it must match (from the check-for-updates item), so the update check reports the binary as held rather than as an update the SDK cannot take. Already installed at that version. The checks image's tag hashes every requirements file, so the next review round builds a new `bookdragon-checks` image. Contents updated; the oldest Revision History entry was archived to LOG.md.
 - 2026-11-29 - The Python 3.14 move: the checks image's base is `python:3.14-slim` (`scripts/container.py` `BASE_IMAGE`), so the next review round builds a new image, and `tests/test_container.py` follows. Dependencies updated. The oldest Revision History entry was archived to LOG.md.
 - 2026-12-04 - The angle passes and the Codex instruction limit, in `scripts/`, `prompts/` and `tests/`: the three review prompts ask for six passes, one per angle, every review reply carries a required `angles` object that is checked before the findings are read (the user's option A), and both Codex sessions the orchestrator starts are launched with `project_doc_max_bytes=131072` and refused unless Codex reads it back. Purpose and Known Issues updated. The oldest Revision History entry was archived to LOG.md.
+- 2026-12-07 - Steps: conversation cross-review step 3 now matches the changed announce-then-go rule in `AGENTS.md` [[AGENTS]]: in later rounds the AI repairs routine findings and starts the next round without asking, brings the user any significant, dangerous, direction-setting or user-only finding and waits for the decision, and lists its decisions at the end. The oldest Revision History entry was archived to LOG.md.

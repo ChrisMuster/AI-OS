@@ -1,6 +1,6 @@
 # Book Dragon - Agent Instructions
 
-**Last updated:** 2026-12-06
+**Last updated:** 2026-12-07
 
 This is the AI Operating System project. It is a modular workspace organised into directories that each serve a specific purpose. These instructions define the universal rules that every AI assistant must follow when working in this project.
 
@@ -10,7 +10,7 @@ Tool references in this file are intentionally abstract. Where instructions say 
 
 This is a deliberate design choice, not an ambiguity to be fixed. Do not flag abstract tool language in this file as unclear or in need of tightening. The abstraction is what makes these rules portable across all supported AIs.
 
-When the Biblio Tools MCP server is exposed in the current AI session, use those tools for every project operation they cover before using shell/script equivalents. This includes setup verification, timestamps, log appends, audits, link checks, settings checks, journal month creation, session-search indexing, and knowledge-graph build/query operations. If the expected Biblio Tools MCP tools are not exposed, stop and say `BIBLIO_TOOLS_NOT_AVAILABLE`; only after that may shell/script equivalents be used to diagnose the missing MCP exposure or continue work that cannot be handled through MCP.
+When the Biblio Tools MCP server is exposed in the current AI session, use its tools before shell/script equivalents for every project operation they cover, including setup verification, timestamps, log appends, audits, link checks, settings checks, journal month creation, session-search indexing, and knowledge-graph build/query operations. If the expected Biblio Tools MCP tools are not exposed, stop and say `BIBLIO_TOOLS_NOT_AVAILABLE`; only after that may shell/script equivalents be used to diagnose the missing MCP exposure or continue work that cannot be handled through MCP.
 
 ## Session startup
 
@@ -27,7 +27,7 @@ At the start of every new session, before doing anything else:
 5. Read the last 15 entries of the root `LOG.md` - this tells you what has happened recently. If `LOG.md` does not exist at the root, this is a fresh clone - follow the **First-run initialisation** rule immediately before doing anything else.
 6. **Setup verification and AI-specific maintenance:**
    a. **Self-identification** - identify which AI product you are (e.g. Claude Code, Gemini CLI, Cursor) and output a single line before any other step-6 work: `AI_IDENTITY: [product name]`. Your wrapper file specifies which value to use. This line is parsed by session-search indexing to tag sessions by AI.
-   b. **Biblio Tools availability** - if this AI is configured to expose the Biblio Tools MCP server, verify that the current session actually has those tools available before falling back to shell/script equivalents. For Codex CLI and the Codex IDE extension, the live namespace is `mcp__biblio_tools`; call `verify_setup` with `ai_name="Codex CLI"` and then call `get_timestamp`. If the expected tools are not available in a session where they should be, stop and say `BIBLIO_TOOLS_NOT_AVAILABLE`. Do not use shell/script fallbacks until after reporting that exact message. If the AI-specific setup notes say local Biblio Tools are not exposed for that product, skip this live MCP check and continue with script-based startup verification.
+   b. **Biblio Tools availability** - if this AI is configured to expose the Biblio Tools MCP server, verify that the current session actually has those tools available before falling back to shell/script equivalents. For Codex CLI and the Codex IDE extension, the live namespace is `mcp__biblio_tools`; call `verify_setup` with `ai_name="Codex CLI"` and then call `get_timestamp`. If the expected tools are not available in a session where they should be, follow the unavailable-tools rule in "Tool references". If the AI-specific setup notes say local Biblio Tools are not exposed for that product, skip this live MCP check and continue with script-based startup verification.
    c. **Setup verification** - use the Biblio Tools MCP `verify_setup` tool when it is available for the current AI. Otherwise, run `python workflows/biblio-tools/scripts/verify.py --ai "[your AI name]"` silently. If any check returns FAIL, tell the user in a single sentence what is missing and point them to `AGENT-SETUP.md` for remediation. If all checks pass or only return WARN, say nothing, with one exception: a result carrying `"surface": true` (marked `[SURFACE]` in plain-text output) must be shown, so tell the user its detail in a single sentence.
    d. **Session-search index update** - if Biblio Tools MCP is available, use its session-search index tool. Otherwise, if `workflows/session-search/scripts/index.py` exists, run `python workflows/session-search/scripts/index.py` silently. This archives completed sessions and refreshes the SQLite search index for every AI, not only Claude. Do not report results unless the tool or script exits with a non-zero exit code or raises an exception.
    e. **AI-specific maintenance** - perform any additional session maintenance tasks defined in your AI's wrapper file. If none are defined, skip this sub-step.
@@ -49,12 +49,12 @@ Do not skip step 0 or steps 1 to 13. Do not summarise what you have read back to
 
 **Orchestrated sessions are the one exception.** A session that a review-orchestration run starts for an automated writer/reviewer loop skips steps 0 to 14 and the greeting when its first prompt line begins, verbatim, `Orchestrated session: skip the AGENTS.md session-startup sequence.` Startup acknowledges the handoff and memory-diff watermarks and writes logs, so an automated session running it would consume state the user's own next session relies on. The marker lives only in the prompt of the sessions the orchestrator starts, never in a file or setting, so nothing is left switched on if a run crashes. Everything else still applies: every hook, step 15, and every other rule in this file. The user starting the run is the permission for the work its brief describes, and nothing outside that brief.
 
-Once the task is known and context is read (steps 14 and 15), confirm your understanding and proposed approach to the user before executing anything. See the "Explicit permission required" rule.
+Once the task is known and context is read (steps 14 and 15), follow "Explicit permission required" before executing anything.
 
 ## Directory structure
 
-- **`workflows/`** - All workflows live here. Each workflow gets its own subdirectory within this folder. When creating a new workflow, always place it inside `workflows/`.
-- **`wikis/`** - All wikis live here. Each wiki gets its own subdirectory within this folder. When creating a new wiki, always place it inside `wikis/`.
+- **`workflows/`** - Every workflow lives here, each in its own subdirectory; a new workflow always goes inside `workflows/`.
+- **`wikis/`** - Every wiki lives here, each in its own subdirectory; a new wiki always goes inside `wikis/`.
 - **`skills/`** - Shared skills that are used across multiple workflows live here. Each skill gets its own subdirectory. Only promote a skill here once it is needed by more than one workflow.
 - **`templates/`** - Reusable templates for standard files (CONTEXT.md, LOG.md). Biblio uses these when scaffolding new directories.
 
@@ -75,11 +75,11 @@ The correct sequence is:
 3. Wait for an explicit instruction to proceed (for example: "go ahead", "yes do that", "build it").
 4. Once permission is given, carry out the approved plan without requesting separate approval for every file or individual step.
 
-Permission applies to the overall task and agreed plan, not to each file change within it. If the scope or approach is unclear, ask one clarifying question before presenting the plan. If the scope changes materially after approval, stop, explain the revised plan, and wait for fresh permission before continuing with the expanded or changed work.
+If the scope or approach is unclear, ask one clarifying question before presenting the plan. If the scope changes materially after approval, stop, explain the revised plan, and wait for fresh permission before continuing with the expanded or changed work.
 
 This rule applies from the very first message of a session. It is not suspended by the presence of detailed instructions, a previous conversation about the task, or the user saying "that is what we will use."
 
-**Exemption - session startup maintenance tasks:** The automatic tasks performed during session startup are exempt from this rule. This covers the Python check (step 0), setup verification and AI-specific maintenance (step 6), the journal check (step 7), the journal USER.md scan (step 8), the backlog review (step 9), the update-check staleness reminder (step 10), the weekly-review staleness gate (step 11), the handoff recovery check (step 12), the memory-diff surfacing (step 13), and the first-run initialisation procedure when triggered. These are housekeeping operations defined by the instruction files, not user-directed work. They run on every session on every machine and do not require explicit permission.
+**Exemption - session startup maintenance tasks:** The automatic tasks performed during session startup are exempt from this rule. This covers the Python check (step 0), setup verification and AI-specific maintenance (step 6), the journal check (step 7), the journal USER.md scan (step 8), the backlog review (step 9), the update-check staleness reminder (step 10), the weekly-review staleness gate (step 11), the handoff recovery check (step 12), the memory-diff surfacing (step 13), and the first-run initialisation procedure when triggered. These are housekeeping operations defined by the instruction files, not user-directed work, and do not require explicit permission.
 
 ### Self-correction on tool errors
 
@@ -96,21 +96,21 @@ The mechanical backing for these rules is the close-out verifier [[workflows/clo
 
 For work that changes infrastructure or lifecycle code, meaning any workflow script or test, any git hook, and the files deciding which hooks fire or what is published, also route the diff through a writer/reviewer pass before commit: one agent writes, then a second with fresh context (ideally a different model) reviews the diff for correctness, edge cases, security, and rule adherence, with explicit licence to fail the work. A reviewer with no stake in the writer's reasoning catches what the writer cannot see.
 
-**Announce, then go.** When work this rule sends to a writer/reviewer pass is finished in a conversation, the AI that did it says the work is ready for review, names the AI that will review it and what a round is expected to cost, and on the user's go runs the cross-review mode (`start.py --review`, [[workflows/review-orchestration/CONTEXT]]) with the other AI as reviewer. Later rounds on the same item follow without a further go until one ends `clean`, the user choosing each repair. `--allow-paid` and `--reset-confirmed` are passed only when the user has said so for that round. The `cross-review` trigger phrases are the backup way in, for a review the AI has not offered.
+**Announce, then go.** When work this rule sends to a writer/reviewer pass is finished in a conversation, the AI that did it says the work is ready for review, names the AI that will review it and what a round is expected to cost, and on the user's go runs the cross-review mode (`start.py --review`, [[workflows/review-orchestration/CONTEXT]]) with the other AI as reviewer. In the later rounds on the same item, until one ends `clean`, that AI repairs each round's findings and starts the next round without asking, except for a finding that is significant, could be dangerous or make the project worse, could decide the direction of the project, or is something only the user can do. That finding it brings to the user, and it waits for the user's decision before repairing it or starting another round. At the end it lists the decisions it made, so the user can undo any that were not wanted. `--allow-paid` and `--reset-confirmed` are passed only when the user has said so for that round. The `cross-review` trigger phrases are the backup way in, for a review the AI has not offered.
 
-**Assume a second AI will review your work, and build in that expectation from the start.** Treat every non-trivial task as work that will be handed to a different AI for adversarial review once you consider it done. This is a standing expectation, not an occasional one: whichever AI did the work, another will be assigned to try to break it, so plan, build, and document as though a fresh reviewer with no stake in your reasoning is about to check every claim. Do not name a specific model as "the reviewer"; the reviewing AI is whichever one is available at the time.
+**Assume a second AI will review your work, and build in that expectation from the start.** Treat every non-trivial task, always and not occasionally, as work that another AI will be assigned to break once you consider it done, so plan, build, and document as though a fresh reviewer with no stake in your reasoning is about to check every claim. Do not name a specific model as "the reviewer"; the reviewing AI is whichever one is available at the time.
 
 ### Reading context before working
 
 Before making any changes to a directory, Biblio must read that directory's `CONTEXT.md` and the last 15 entries of its `LOG.md`. This applies to every directory that will be touched in a session - not the entire project up front, but each directory before work begins in it. If work expands to cover additional directories mid-session, read their `CONTEXT.md` and `LOG.md` before touching them too.
 
-This rule exists to ensure Biblio is never editing files without understanding the current state of that directory.
+This ensures Biblio never edits files without understanding the directory's current state.
 
 ### Work maintenance and close-out
 
 Routine maintenance belongs to the work itself and must not be deferred until Git close-out:
 
-1. When work changes a directory's real content (any file added, removed, or edited other than its own `CONTEXT.md`/`LOG.md`), update that directory's own `CONTEXT.md` in the same approved task: set `Last modified` to the current date and add a Revision History entry, plus any parent context required by the propagation rules. There is no meaningfulness threshold at the own-directory level: a content change documents itself; the "meaningful/significant" judgement applies only to whether the change also propagates to a *parent* `CONTEXT.md`. Never leave either update for close-out.
+1. When work changes a directory's real content (any file added, removed, or edited other than its own `CONTEXT.md`/`LOG.md`), update that directory's own `CONTEXT.md` in the same approved task: set `Last modified` to the current date and make the updates "CONTEXT.md change propagation" lists, for the directory and any parent.
 2. Record completed changes in the appropriate `LOG.md` as soon as that piece of work is finished. Workflow runs must still be logged at both ends as required by the LOG.md rules.
 3. After finishing a task that changed one or more `CONTEXT.md` files, run the targeted metadata check for the affected directories: `python workflows/audit/scripts/run.py --context <directory> [<directory> ...]`. Fix any findings immediately. This is a focused maintenance check, not full close-out.
 4. **Backlog check** - at the natural end of a task (whether or not close-out follows), perform these sub-steps:
@@ -129,7 +129,7 @@ A body of work may remain in progress across several edits, tasks, or sessions w
 3. At the natural end of a completed task, Biblio offers to prepare the work for staging and committing, and the user accepts.
 4. A supported session-close mechanism explicitly triggers close-out. When this happens, complete the applicable checks and ensure outstanding logs are current before the session ends.
 
-At the natural end of a task, Biblio may ask whether the user wants to prepare the work for staging and committing. Do not treat task completion alone as permission to begin full close-out.
+Do not treat task completion alone as permission to begin full close-out.
 
 During close-out:
 
@@ -137,7 +137,7 @@ During close-out:
 2. Confirm every required `LOG.md` is current.
 3. Review affected `CONTEXT.md` files and complete any missing propagation.
 4. Perform the CONTEXT.md close-out review below.
-5. Run the link pass, then the close-out verifier (`python workflows/close-out/scripts/run.py --scope all`), which bundles the structural audit and the workflow test suites into one pass/fail result. Do not declare close-out clean on a failed or unrun verifier.
+5. Run the link pass, then the close-out verifier (`python workflows/close-out/scripts/run.py --scope all`). Do not declare close-out clean on a failed or unrun verifier.
 6. Fix any failures or warnings that mean the work is not ready, then rerun the relevant checks.
 7. Report the completed changes and check results to the user for review.
 
@@ -145,7 +145,7 @@ The CONTEXT.md close-out review covers every `CONTEXT.md` created or modified in
 
 1. **Staleness** - does any text describe planned work that has since been completed? Phrases such as "future steps will...", "will be added", "added in later steps", or "Step N:" references in prose are signals that language was written during construction and never updated to reflect the finished state. Rewrite to describe current state only.
 2. **Contents accuracy** - does the Contents section reflect what actually exists in the directory now, including any files added during the build?
-3. **Revision History completeness** - does each changed directory's own Revision History have an entry for every content change made to it during this build (at the own-directory level there is no meaningfulness threshold: any real content change earns an entry), and do parent directories have an entry only where the change is significant at the parent level? A change is significant at the parent level if it affects what the parent's Contents section describes: a file added, removed, renamed, or its purpose changed. Internal implementation details (e.g. a comment fixed inside a script) are not significant at the parent level.
+3. **Revision History completeness** - does each changed directory's own Revision History have an entry for every content change made to it during this build (see "CONTEXT.md change propagation"), and do parent directories have an entry only where the change is significant at the parent level? A change is significant at the parent level if it affects what the parent's Contents section describes: a file added, removed, renamed, or its purpose changed. Internal implementation details (e.g. a comment fixed inside a script) are not significant at the parent level.
 4. **Path format** - are all paths project-root-relative? No `../` references anywhere in the file.
 
 After the CONTEXT.md close-out review:
@@ -157,7 +157,7 @@ A clean verifier and all other applicable checks are required before the work is
 
 After the user reviews the close-out report, staging requires a separate explicit instruction. Committing requires another explicit instruction after staging. Never treat approval to implement a task, run close-out, or stage files as approval for a later Git step.
 
-Close-out is separate from reading context before working. Reading context happens before changes begin; close-out happens only at one of the triggers above.
+Close-out is separate from reading context before working: reading context happens before changes begin, close-out only at one of the triggers above.
 
 ---
 
@@ -209,7 +209,7 @@ This tracks how the workflow has evolved over time without needing to dig throug
 - [YYYY-MM-DD] - Initial creation.
 ```
 
-The `CONTEXT.md` file is a living document. Whenever Biblio makes changes to a workflow or directory, the relevant sections of its `CONTEXT.md` must be updated and a new line added to the Revision History. The newest-at-the-bottom rule is checked mechanically by the audit (`python workflows/audit/scripts/run.py`), which warns when a dated entry is older than the entry above it; two same-day entries are allowed.
+The `CONTEXT.md` file is a living document, updated as "Work maintenance and close-out" and "CONTEXT.md change propagation" require. The newest-at-the-bottom rule is checked mechanically by the audit (`python workflows/audit/scripts/run.py`), which warns when a dated entry is older than the entry above it; two same-day entries are allowed.
 
 #### Verification checklist for all CONTEXT.md sections
 
@@ -311,16 +311,16 @@ Before writing any log entry, follow these two steps in order:
 1. Fetch the real current time by running `date +"%Y-%m-%dT%H:%M:%S%:z"` or your platform's equivalent, immediately before you append. The format must be ISO 8601 with timezone offset (e.g. `+01:00`). Never use a date-only prefix or a fake `T00:00:00` suffix.
 2. Append the entry to the LOG.md file.
 
-Always fetch the real time at the moment you append. Never reuse a timestamp fetched earlier in the task, and never hardcode one. A pre-fetched time is already stale by the time you write, and if it predates the CONTEXT.md edits you made in between, the entry ends up older than the change it records and doc-sync-guard flags it. When a task writes several log entries after a batch of CONTEXT.md edits, fetch a fresh time per entry, or fetch once only after every CONTEXT.md edit is saved, so each entry's stated time is at or after every changed-file mtime.
+Never reuse a timestamp fetched earlier in the task, and never hardcode one. A pre-fetched time is already stale by the time you write, and if it predates the CONTEXT.md edits you made in between, the entry ends up older than the change it records and doc-sync-guard flags it. When a task writes several log entries after a batch of CONTEXT.md edits, fetch a fresh time per entry, or fetch once only after every CONTEXT.md edit is saved, so each entry's stated time is at or after every changed-file mtime.
 
 Rules for logging:
 
 - The actor is always "Biblio" (or the user's name if they make a manual change and mention it).
-- Action types: `created`, `modified`, `started`, `completed`, `failed`, `archived`. The `ran` action type is retired - do not use it. Every workflow run must produce two entries: `started` when beginning and `completed` or `failed` when finished.
+- Action types: `created`, `modified`, `started`, `completed`, `failed`, `archived`. The `ran` action type is retired - do not use it.
 - Append only. Newest entries go at the bottom so the log reads like a journal.
 - Log at both ends of every workflow run: a `started` entry when beginning and a `completed` or `failed` entry when finished. No exceptions.
 - Always log failures. If a workflow breaks or a step errors, record what went wrong and why. Lying by omission is worse than a messy log.
-- The final step of every workflow is to append the LOG.md file. No exceptions.
+- The final step of every workflow appends LOG.md (see the Steps section of the schema under "CONTEXT.md files").
 - **A verification claim is written after the check, never before.** When an entry will state that a check passed, write it in two passes: pass one records what changed and carries no verification sentence, the checks then run, and pass two appends the results with their real numbers. This is written as a sequence rather than as a principle because the fault it prevents happens while writing the entry, not while thinking about verification, and at that moment the strongest cue is the shape of the neighbouring entries, which all end in a "Verified: ..." clause waiting to be filled. The process actively pushes the other way and the loop must be recognised rather than resolved by guessing: `doc-sync-guard` requires a changed directory's LOG.md to have gained an entry, and close-out hard-fails on a `doc-sync` WARN, so close-out cannot pass until the entries exist, while the entry is meant to report the close-out result. Two passes is the way through. Writing the whole entry and expecting the checks to confirm it produces a claim that is true only if the prediction holds, and that stays false in the audit trail if a check fails and nobody re-reads it. The same applies to any count or rate quoted in CONTEXT.md prose.
 
 ### Templates
@@ -331,7 +331,7 @@ Available placeholders:
 
 - `{{DIRECTORY_NAME}}` - Name of the directory.
 - `{{DATE}}` - Current date in YYYY-MM-DD format. Used in CONTEXT.md "Last modified" lines and other date-only contexts.
-- `{{TIMESTAMP}}` - Current date and time with timezone offset in ISO 8601 format (YYYY-MM-DDTHH:MM:SS±HH:MM). Used in all LOG.md entries. Fetch the real time before substituting by running `date +"%Y-%m-%dT%H:%M:%S%:z"` or equivalent.
+- `{{TIMESTAMP}}` - Current date and time with timezone offset in ISO 8601 format (YYYY-MM-DDTHH:MM:SS±HH:MM). Used in all LOG.md entries. Fetch the real time before substituting, as "LOG.md files" describes.
 - `{{ONE_LINE_PURPOSE}}` - Short plain-language description of the directory's purpose.
 - `{{CONTENTS_LIST}}` - List of notable files and subdirectories, or "None".
 - `{{INPUTS}}` - What the workflow needs to run, or "None".
@@ -385,7 +385,7 @@ One skill per subdirectory. Even if a workflow only has one skill, it still goes
 
 Each skill directory must have its own `CONTEXT.md` (per the universal rule). The SKILL.md is the functional spec - what the skill does and how to run it. The CONTEXT.md is the "why this exists" for the directory. For tiny skills these can be short, but the rule stays consistent.
 
-Every new SKILL.md is scaffolded from `templates/SKILL.md.template` [[templates/CONTEXT]], which fixes a lightweight schema: Purpose, When to use, Inputs, How to run, Outputs, Verification, Hardening, Dependencies, and (optional) Known Issues. The **Verification** section is required: it must state how a caller confirms the skill produced a correct result, meaning the command, test, or observable check that proves it worked and what a failed check looks like. A skill with no stated way to verify its output is one you have to trust on prose, which the Verification discipline rule forbids. Its presence is enforced mechanically by the `skill-hardening-guard` workflow (below), alongside the Hardening section. All existing live SKILL.md files have been retrofitted onto this schema (given Verification and Hardening sections); any new or meaningfully edited skill must follow the template/schema too.
+Every new SKILL.md is scaffolded from `templates/SKILL.md.template` [[templates/CONTEXT]], which fixes a lightweight schema: Purpose, When to use, Inputs, How to run, Outputs, Verification, Hardening, Dependencies, and (optional) Known Issues. The **Verification** section is required: it must state how a caller confirms the skill produced a correct result, meaning the command, test, or observable check that proves it worked and what a failed check looks like. A skill with no stated way to verify its output is one you have to trust on prose, which the Verification discipline rule forbids. Its presence is enforced mechanically by the `skill-hardening-guard` workflow (below), alongside the Hardening section. Any new or meaningfully edited skill must follow the template/schema.
 
 The **Hardening** section is also required. It is a declarative safety envelope: the smallest correct blast radius the skill needs, written down so the boundary is inspectable. It has five required fields, each with real content ("None" only where it genuinely applies, such as a read-only skill's write boundaries):
 
@@ -452,7 +452,7 @@ All content written into tracked files - CONTEXT.md files, scripts, README.md, S
 
 The authoritative list of what does and does not reach the public repository is `.gitignore` at the project root. Personal files excluded from it - `USER.md`, `LOG.md` files, `memory/` contents, `journal/entries/`, `.env` - may contain personal content. Everything else is published and must follow these rules.
 
-**"Tracked" throughout this section means tracked by the public repository.** The distinction is load-bearing, because this project may hold a second, private repository over the same working tree whose entire purpose is to give the excluded files history and a restore path. Committing a personal file there publishes nothing: every remote it has belongs to the user. **So these rules govern publication, not the act of committing**, and a personal file being versioned privately never breaches them. Where a rule below says "committed" or "tracked", read it as "published".
+**"Tracked" throughout this section means tracked by the public repository.** The distinction is load-bearing, because this project may hold a second, private repository over the same working tree whose entire purpose is to give the excluded files history and a restore path. Committing a personal file there publishes nothing: every remote it has belongs to the user. **So these rules govern publication, not the act of committing**: where a rule below says "committed" or "tracked", read it as "published", and a personal file versioned privately never breaches them.
 
 Six rules, no exceptions:
 
@@ -468,7 +468,7 @@ Six rules, no exceptions:
 
 6. **Design-time documents are personal, never published.** Planning, handover, proposal, roadmap, and brief documents (`*-PLAN.md`, `HANDOVER.md`, `PROPOSAL.md`, `ROADMAP.md`, `*-BRIEF.md`) are personal working artifacts: they routinely capture session-, machine-, and user-specific context. They are gitignored and **must never be staged or committed to the public repository**, nor listed in a tracked `CONTEXT.md` Contents section. **They may be versioned in the private repository, and that is where they are meant to live**: it is what gives a plan a real diff and a real history without publishing a word of it. Durable, generic design decisions belong in the tracked `CONTEXT.md` and `README.md` instead. The choice is by category, not by case-by-case judgement: it is safer to keep every design-time doc out of the public repository than to decide per file whether one is "clean enough" to publish. A genuinely generic forward-looking design doc may be published only as a deliberate opt-in - authored with no personal data and explicitly un-ignored.
 
-   This rule read "never tracked" and "never committed" until 2026-08-25. That wording was written when a file could only be in the public repository or nowhere, so the two meant the same thing; they no longer do. The rule has always been about publication. The literal wording had already misled once, when a session read it, concluded a private roadmap was a tracked reference document, and proposed publishing a file that had never been tracked in any branch.
+   The rule has always been about publication: "tracked" and "committed" once meant the same as "published", because a file could only be in the public repository or nowhere, and they no longer do. The literal wording had already misled once, when a session read it, concluded a private roadmap was a tracked reference document, and proposed publishing a file that had never been tracked in any branch.
 
 The `personal-data-guard` workflow [[workflows/personal-data-guard/CONTEXT]] enforces these rules mechanically. Run `python workflows/personal-data-guard/scripts/run.py --check` to scan committable files for emails, personal home paths, the user's name/username, and a configurable denylist of personal nouns; the full audit runs the check automatically as an additive, advisory hook. It is a backstop, not a substitute for writing generically in the first place.
 
@@ -476,7 +476,7 @@ These rules are also enforced preventively by the `rule-hooks` workflow [[workfl
 
 ### 90-10 Protocol
 
-When scoping any workflow - or anything else being built in this project - the first question is always: **"What part of this can a script do?"** Ask that before reaching for the AI layer. This is the default mindset, not a rigid mandate. Most things will fit it; some won't. If it doesn't fit, that should be a conscious call, not a habit of letting the AI do everything.
+When scoping any workflow - or anything else being built in this project - the first question is always: **"What part of this can a script do?"** Ask that before reaching for the AI layer. This is the default mindset, not a rigid mandate. If something doesn't fit, that should be a conscious call, not a habit of letting the AI do everything.
 
 **The split:**
 - **~90% - code.** Anything deterministic, repeatable, or data-processing in nature should be handled by a script. This saves tokens, produces consistent results, and keeps the logic auditable in a file.
@@ -549,10 +549,7 @@ Either condition means the system has not been set up on this machine yet. Perfo
 
 **Initialisation steps:**
 
-1. Verify Python is available and meets the minimum version.
-   - On Windows: run `python --version`. If that fails or returns Python 2, try `py --version`.
-   - On macOS / Linux: try `python3 --version` first; fall back to `python --version` if needed.
-   The output must show Python 3.14 or later. If no working command is found, or the version is below 3.14, stop immediately and tell the user: Python 3.14 or later is required - install it from python.org or ask an AI assistant to walk through installation for their operating system. Do not proceed with any further steps until Python is confirmed.
+1. Verify Python exactly as in "Session startup" step 0, including its stop condition and its message to the user, before any further step.
 2. If `USER.md` is missing or contains `[YOUR_NAME]`:
    a. Ask the user for their name, location, and preferred writing style.
    b. Ask for a brief description of who they are and what they want help with.
@@ -617,7 +614,6 @@ The canonical memory location for this project is `memory/` at the project root.
 
 ### General guidelines
 
-- Keep each workflow self-contained within its own subdirectory under `workflows/`.
-- Keep each wiki self-contained within its own subdirectory under `wikis/`.
+- Keep each workflow and each wiki self-contained within its own subdirectory (placement as in "Directory structure").
 - Do not place loose files in the project root unless they are project-level configuration or documentation (like this file).
 - The audit script checks instruction file length against a threshold of 600 lines. When it warns that the threshold has been exceeded, tell the user directly: "The instruction file has exceeded 600 lines - it may be worth extracting rarely-used sections to keep the most critical rules prominent." Do not proceed with other work until the user has acknowledged this. The one exception: while work to shorten the file is in progress (a restructure the user has started and not set aside), that work is the acknowledgement, so say nothing and do not wait. The reminder applies again if that work stops, or ends with the file still over the threshold.
