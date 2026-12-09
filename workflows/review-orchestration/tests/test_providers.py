@@ -34,6 +34,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 WORKFLOW = Path(__file__).resolve().parent.parent
 SCRIPTS = WORKFLOW / "scripts"
@@ -477,6 +478,114 @@ class ClaudeBuilderTests(unittest.TestCase):
         # A check can take minutes: Claude's MCP call limit, in milliseconds.
         self.assertEqual(options.env, {"MCP_TOOL_TIMEOUT": "1800000"})
         self.assertEqual(self.builder.frozen_dir, self.frozen)
+
+    # ------------------------- the message limit (run 20261207-132313-c601)
+
+    def test_positive_the_options_raise_the_sdk_message_limit(self):
+        self.assertEqual(self.builder.options().max_buffer_size,
+                         providers.CLAUDE_MAX_MESSAGE_BYTES)
+
+    def test_positive_an_edit_reply_keeps_the_edit_and_not_the_whole_file(self):
+        before = "é" * 600_000  # two bytes each: 1.2 MB, past the SDK's default
+        reply = UserMessage(
+            content=[ToolResultBlock(tool_use_id="use-1", content="edited")],
+            tool_use_result={"filePath": "notes/a.md", "oldString": "a",
+                             "newString": "b", "originalFile": before,
+                             "structuredPatch": [{"lines": ["-a", "+b"]}]})
+        record, = self.run_turns([init(), used("Edit", "use-1"), reply, result()])
+        saved = [m for m in record.messages if m["_type"] == "UserMessage"][0]
+        self.assertEqual(saved["tool_use_result"], {
+            "filePath": "notes/a.md", "oldString": "a", "newString": "b",
+            "originalFile": None, "originalFileBytes": 1_200_000,
+            "structuredPatch": [{"lines": ["-a", "+b"]}]})
+        self.assertLess(len(json.dumps(record.messages)), 10_000)
+        self.assertEqual(reply.tool_use_result["originalFile"], before,
+                         "the SDK's own message is not changed")
+
+    def test_negative_a_reply_with_no_whole_file_is_saved_as_it_is(self):
+        for given in (None, "plain text", {"filePath": "notes/a.md"},
+                      {"originalFile": None}, {"originalFile": 7}):
+            with self.subTest(given=given):
+                copy = providers.transcript_copy(UserMessage(content="x",
+                                                             tool_use_result=given))
+                self.assertEqual(copy["tool_use_result"], given)
+
+    def test_rejection_a_message_past_the_limit_is_named_with_its_transcript(self):
+        from claude_agent_sdk import CLIJSONDecodeError
+        overrun = CLIJSONDecodeError(
+            "JSON message exceeded maximum buffer size of 1048576 bytes",
+            ValueError("Buffer size 1781418 exceeds limit 1048576"))
+        with self.assertRaisesRegex(providers.ProviderError,
+                                    "CLAUDE_MAX_MESSAGE_BYTES") as caught:
+            self.run_turns([init(), used("Edit", "use-1"), overrun])
+        self.assertIs(caught.exception.__cause__, overrun)
+        self.assertEqual([m["_type"] for m in self.builder.last_messages],
+                         ["SystemMessage", "AssistantMessage"],
+                         "the partial transcript is kept for the run record")
+
+    def test_negative_another_decode_error_is_not_taken_for_the_limit(self):
+        from claude_agent_sdk import CLIJSONDecodeError
+        corrupt = CLIJSONDecodeError("{not json", ValueError("Expecting property name"))
+        with self.assertRaises(CLIJSONDecodeError) as caught:
+            self.run_turns([init(), corrupt])
+        self.assertIs(caught.exception, corrupt)
+        self.assertIsNone(providers.message_too_large(
+            ValueError("maximum buffer size")), "only the SDK's own error")
+
+    # --------------- an edit too large to reply to is refused first (R1-1)
+
+    def edit_call(self, tool, tool_input, cap=2000):
+        """The hook's answer to one edit call, with the edit cap at ``cap`` bytes."""
+        with mock.patch.object(providers, "CLAUDE_MAX_EDIT_BYTES", cap):
+            return asyncio.run(self.builder.pre_tool_use(
+                hook_call(tool, tool_input), "use-1", None))
+
+    def test_rejection_an_edit_to_a_file_past_the_cap_is_refused_before_it_runs(self):
+        big = self.root / "notes" / "big.md"
+        big.write_text("x" * 3000, encoding="utf-8", newline="\n")
+        for target in ("notes/big.md", str(big)):
+            with self.subTest(target=target):
+                self.builder.callback_calls.clear()
+                self.builder.approver.refusals.clear()
+                out = self.edit_call("Edit", {"file_path": target, "old_string": "x",
+                                              "new_string": "y"})
+                decision = out["hookSpecificOutput"]
+                self.assertEqual(decision["permissionDecision"], "deny")
+                self.assertRegex(decision["permissionDecisionReason"],
+                                 r"the file as it stands, 3000,.* at most 2000\b")
+                self.assertEqual(self.rule_calls, [], "refused before the rule hooks")
+                self.assertEqual(self.builder.callback_calls,
+                                 [{"tool": "Edit", "id": "use-1", "decision": "deny"}])
+                refusal, = self.builder.approver.refusals
+                self.assertEqual((refusal["tool"], refusal["detail"]), ("Edit", target))
+        self.assertEqual(big.read_text(encoding="utf-8"), "x" * 3000)
+
+    def test_rejection_a_write_whose_own_text_is_past_the_cap_is_refused(self):
+        out = self.edit_call("Write", {"file_path": "notes/new.md",
+                                       "content": "é" * 1500})
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse((self.root / "notes" / "new.md").exists())
+
+    def test_positive_the_file_and_the_input_together_at_the_cap_are_allowed(self):
+        call = {"file_path": "notes/a.md", "old_string": "x", "new_string": "y"}
+        given = len(json.dumps(call).encode("utf-8"))
+        (self.root / "notes" / "a.md").write_text("x" * (2000 - given),
+                                                  encoding="utf-8", newline="\n")
+        self.assertEqual(self.edit_call("Edit", call), {})
+        self.assertEqual(len(self.rule_calls), 1, "and on to the rule hooks")
+        (self.root / "notes" / "a.md").write_text("x" * (2001 - given),
+                                                  encoding="utf-8", newline="\n")
+        self.assertIn("hookSpecificOutput", self.edit_call("Edit", call))
+
+    def test_negative_a_call_that_is_not_an_edit_is_never_measured(self):
+        (self.root / "notes" / "big.md").write_text("x" * 3000, encoding="utf-8",
+                                                    newline="\n")
+        self.assertEqual(self.edit_call("Read", {"file_path": "notes/big.md"}), {})
+        self.assertIsNone(providers.edit_too_large("Edit", None, str(self.root)))
+        with mock.patch.object(providers, "CLAUDE_MAX_EDIT_BYTES", 2000):
+            self.assertIsNone(providers.edit_too_large(
+                "Write", {"file_path": "notes/none.md", "content": "x"},
+                str(self.root)), "a file that is not there counts as nothing")
 
     def test_positive_an_allowed_edit_goes_through_the_trusted_rule_hooks(self):
         call = hook_call("Write", {"file_path": "notes/a.md", "content": "x"})
@@ -2209,6 +2318,20 @@ class ClaudeReviewerTests(unittest.TestCase):
         self.assertEqual(options.mcp_servers, {})
         self.assertEqual(json.loads(options.settings), {"disableAllHooks": True})
 
+    def test_positive_the_options_raise_the_sdk_message_limit(self):
+        self.assertEqual(self.reviewer.options(self.SCHEMA).max_buffer_size,
+                         providers.CLAUDE_MAX_MESSAGE_BYTES)
+
+    def test_rejection_a_message_past_the_limit_is_named(self):
+        from claude_agent_sdk import CLIJSONDecodeError
+        overrun = CLIJSONDecodeError(
+            "JSON message exceeded maximum buffer size of 1048576 bytes",
+            ValueError("Buffer size 1781418 exceeds limit 1048576"))
+        with self.assertRaisesRegex(providers.ProviderError,
+                                    "CLAUDE_MAX_MESSAGE_BYTES"):
+            self.review(init(), overrun)
+        self.assertTrue(self.client.disconnected)
+
     def test_positive_the_hook_lets_the_read_tools_and_the_reply_through(self):
         for tool, tool_input in (("Read", {"file_path": "notes/a.md"}),
                                  ("Grep", {"pattern": "x", "path": "notes"}),
@@ -2670,6 +2793,123 @@ class CallbackMatchTests(unittest.TestCase):
 
 
 @NEEDS_CLAUDE
+class FakeCliProcess:
+    """Stands in for the Claude Code process the SDK's reader waits on at the end."""
+
+    returncode = 0
+
+    async def wait(self):
+        return 0
+
+
+@NEEDS_CLAUDE
+class ClaudeMessageLimitTests(unittest.TestCase):
+    """The limit on one message from a Claude session (run 20261207-132313-c601, which
+    died in its build when the reply to an edit of a 1.78 MB file passed the SDK's
+    default of 1 MiB). The reader under test is the installed SDK's own, fed the lines
+    Claude Code would write, so an SDK that stops reading the option fails here."""
+
+    FILE_BYTES = 2 * 1024 * 1024  # a file past the SDK's default limit
+
+    def read(self, options, line):
+        """What the SDK's reader yields for one line of Claude Code output, given in
+        the 64 KiB chunks the stream delivers."""
+        from claude_agent_sdk._internal.transport.subprocess_cli import (
+            SubprocessCLITransport)
+
+        async def chunks():
+            for start in range(0, len(line), 65536):
+                yield line[start:start + 65536]
+
+        async def go():
+            transport = SubprocessCLITransport(prompt="x", options=options)
+            transport._process = FakeCliProcess()
+            transport._stdout_stream = chunks()
+            return [message async for message in transport.read_messages()]
+        return asyncio.run(go())
+
+    def edit_reply(self):
+        return json.dumps({"type": "user", "tool_use_result": {
+            "filePath": "LOG.md", "originalFile": "a" * self.FILE_BYTES}}) + "\n"
+
+    def session_options(self):
+        """The options of the builder and of the read-only sessions; the usage probe's
+        are held to the same limit by the scan below and by its own test."""
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            frozen_dir = base / "temp" / providers.FROZEN_PARENT / RUN_ID
+            make_frozen(frozen_dir, base)
+            builder = providers.ClaudeBuilder(
+                MODEL, "medium", an_approver(base), cwd=base,
+                client_factory=FakeClaudeClient, run_dir=base / "runs" / RUN_ID,
+                temp_root=base / "temp")
+            reviewer = providers.ClaudeReviewer(MODEL, "high", cwd=str(base),
+                                                client_factory=FakeClaudeClient)
+            return {"builder": builder.options(),
+                    "reviewer": reviewer.options({"type": "object"})}
+
+    def test_positive_every_session_reads_a_reply_holding_a_large_file(self):
+        for name, options in self.session_options().items():
+            with self.subTest(session=name):
+                message, = self.read(options, self.edit_reply())
+                self.assertEqual(len(message["tool_use_result"]["originalFile"]),
+                                 self.FILE_BYTES)
+
+    def test_rejection_the_sdk_default_ends_on_that_reply_and_is_named(self):
+        from claude_agent_sdk import ClaudeAgentOptions, CLIJSONDecodeError
+        with self.assertRaises(CLIJSONDecodeError) as caught:
+            self.read(ClaudeAgentOptions(), self.edit_reply())
+        explained = providers.message_too_large(caught.exception)
+        self.assertIsInstance(explained, providers.ProviderError)
+        self.assertIn("CLAUDE_MAX_MESSAGE_BYTES", str(explained))
+
+    def test_negative_a_small_reply_is_read_under_the_sdk_default(self):
+        from claude_agent_sdk import ClaudeAgentOptions
+        line = json.dumps({"type": "user", "tool_use_result": {"originalFile": "a"}})
+        message, = self.read(ClaudeAgentOptions(), line + "\n")
+        self.assertEqual(message["tool_use_result"]["originalFile"], "a")
+
+    def test_positive_the_limit_is_far_above_any_file_a_builder_edits(self):
+        self.assertGreaterEqual(providers.CLAUDE_MAX_MESSAGE_BYTES, 32 * 1024 * 1024)
+        self.assertGreaterEqual(providers.CLAUDE_MAX_EDIT_BYTES, 8 * 1024 * 1024)
+
+    def test_positive_the_largest_edit_allowed_gives_a_reply_under_the_limit(self):
+        """The bound the edit cap rests on, at a small scale with the same ratio: a
+        file at the cap whose every character JSON writes as six, replaced whole, in a
+        reply holding the file, the old and new text and a patch of both."""
+        ratio = providers.CLAUDE_MAX_MESSAGE_BYTES // providers.CLAUDE_MAX_EDIT_BYTES
+        self.assertGreaterEqual(ratio, 24)
+        cap = 10_000
+        from claude_agent_sdk import ClaudeAgentOptions
+        worst = "\x00" * (cap // 2)  # the file and the input share the cap
+        line = json.dumps({"type": "user", "tool_use_result": {
+            "filePath": "notes/a.md", "originalFile": worst, "oldString": worst,
+            "newString": worst, "content": worst,
+            "structuredPatch": [{"lines": ["-" + worst, "+" + worst]}]}}) + "\n"
+        self.assertGreater(len(line), 6 * 3 * cap)
+        message, = self.read(ClaudeAgentOptions(max_buffer_size=ratio * cap), line)
+        self.assertEqual(message["tool_use_result"]["originalFile"], worst)
+
+    def test_rejection_no_claude_session_is_started_without_the_limit(self):
+        """Every ``ClaudeAgentOptions(...)`` call in the workflow's scripts passes the
+        limit, so a session added later cannot be left on the SDK's default."""
+        import ast
+        calls = []
+        for script in sorted(SCRIPTS.glob("*.py")):
+            tree = ast.parse(script.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and getattr(
+                        node.func, "id", getattr(node.func, "attr", None)
+                ) == "ClaudeAgentOptions":
+                    limit = [k.value for k in node.keywords
+                             if k.arg == "max_buffer_size"]
+                    calls.append((script.name, node.lineno,
+                                  [getattr(v, "id", None) for v in limit]))
+        self.assertEqual(len(calls), 3, calls)
+        for name, line, limit in calls:
+            self.assertEqual(limit, ["CLAUDE_MAX_MESSAGE_BYTES"], f"{name}:{line}")
+
+
 class ClaudeProbeTests(unittest.TestCase):
 
     def probe(self, messages):
@@ -2687,6 +2927,8 @@ class ClaudeProbeTests(unittest.TestCase):
             self.assertEqual(client.options.allowed_tools, [])
             self.assertEqual(client.options.mcp_servers, {})
             self.assertEqual(client.options.setting_sources, [])
+            self.assertEqual(client.options.max_buffer_size,
+                             providers.CLAUDE_MAX_MESSAGE_BYTES)
             self.assertTrue(client.options.strict_mcp_config)
             self.assertEqual(json.loads(client.options.settings), {"disableAllHooks": True})
             return record

@@ -65,7 +65,7 @@ from pathlib import Path
 
 import codex_rules
 import limits
-from approver import CHECKS_SERVER, read_rules
+from approver import CHECKS_SERVER, EDIT_TOOLS, read_rules
 from settings import DEFAULT_MAX_TURNS, model_for
 
 MARKER = "Orchestrated session: skip the AGENTS.md session-startup sequence."
@@ -114,6 +114,23 @@ REVIEWER_REFUSAL = "Refused by the orchestrator: the reviewer is read-only."
 # Every session starts only trusted programs (plan 7.6). No settings-file hook runs in
 # a Claude session: the orchestrator's own callback is not a settings hook.
 CLAUDE_NO_HOOKS = json.dumps({"disableAllHooks": True})
+# The largest single message a Claude session may send the orchestrator. The SDK's own
+# default is 1 MiB, and Claude Code's reply to an Edit carries the whole file as it was
+# before the edit (`originalFile`), so an edit to a file past 1 MiB ended the session:
+# run 20261207-132313-c601 died in its build on a 1.78 MB log. The SDK has no setting
+# for no limit, so this is far above any reply a builder's own calls can cause (see
+# `CLAUDE_MAX_EDIT_BYTES`); a message past it all the same is raised as a
+# `ProviderError` that names this constant. Only a message's own size is ever held.
+CLAUDE_MAX_MESSAGE_BYTES = 256 * 1024 * 1024
+# The most a Claude builder's edit call may involve: the size of the file as it stands
+# plus the size of the call's own input. A call past it is refused before it runs, so
+# the file is unchanged and the run goes on, where a reply past the message limit would
+# end the session with the edit already made. The reply to an edit holds the file as it
+# was, the call's old and new text, and a patch of the two, so at most three times this
+# sum, and JSON writes one character as at most six, so at most eighteen times it: the
+# divisor of 24 keeps every such reply under the message limit with room for the rest
+# of the message.
+CLAUDE_MAX_EDIT_BYTES = CLAUDE_MAX_MESSAGE_BYTES // 24
 # Codex: no plugin's MCP server (Biblio Tools included, probe 9), and not its own apps
 # feature, whose `codex_apps` server cannot be switched off by name (decision 35).
 PLUGINS_OFF = "features.plugins=false"
@@ -450,6 +467,62 @@ def jsonable(obj):
     return repr(obj)
 
 
+def transcript_copy(message):
+    """``jsonable(message)`` for a transcript, without the whole-file copy an Edit's or
+    a Write's reply carries: ``originalFile`` becomes None and ``originalFileBytes``
+    its size in UTF-8 bytes. The edit itself (the path, the old and new text and the
+    patch) is kept, so the record still says what was done; the file as it stood is in
+    the commit or the capture the run started from, and as it stood before a later
+    edit in the same run only by applying the run's earlier edits to that."""
+    copy = jsonable(message)
+    result = copy.get("tool_use_result") if isinstance(copy, dict) else None
+    if isinstance(result, dict) and isinstance(result.get("originalFile"), str):
+        result["originalFileBytes"] = len(result["originalFile"].encode("utf-8"))
+        result["originalFile"] = None
+    return copy
+
+
+def message_too_large(exc):
+    """The ``ProviderError`` for a Claude session ended by a message larger than
+    ``CLAUDE_MAX_MESSAGE_BYTES``, or None when ``exc`` is anything else. The SDK raises
+    it as a JSON decode error that names neither the cause nor the setting."""
+    if (type(exc).__name__ != "CLIJSONDecodeError"
+            or "maximum buffer size" not in str(exc)):
+        return None
+    return ProviderError(
+        "a Claude session sent one message larger than the orchestrator's limit of "
+        f"{CLAUDE_MAX_MESSAGE_BYTES} bytes, which ended the session. The reply to an "
+        "edit carries the whole file as it was before the edit, so an edit to a file "
+        "near that size does this; the edit itself may have been made. Raise "
+        "CLAUDE_MAX_MESSAGE_BYTES in providers.py, commit, and start a new run. "
+        f"The SDK reported: {exc}")
+
+
+def edit_too_large(tool_name, tool_input, cwd):
+    """The refusal for an edit call whose reply could pass the message limit, or None.
+    It counts the file as it stands (nothing when there is none, or it cannot be read)
+    and the call's whole input, against ``CLAUDE_MAX_EDIT_BYTES``."""
+    if tool_name not in EDIT_TOOLS or not isinstance(tool_input, dict):
+        return None
+    target = tool_input.get(EDIT_TOOLS[tool_name])
+    existing = 0
+    if isinstance(target, str) and target:
+        try:
+            existing = os.path.getsize(os.path.join(cwd, target))
+        except OSError:
+            existing = 0
+    given = len(json.dumps(tool_input, ensure_ascii=False, default=str).encode("utf-8"))
+    if existing + given <= CLAUDE_MAX_EDIT_BYTES:
+        return None
+    return ("Refused by the orchestrator: this call involves "
+            f"{existing + given} bytes (the file as it stands, {existing}, and the "
+            f"call's own input, {given}), and a builder's edit may involve at most "
+            f"{CLAUDE_MAX_EDIT_BYTES}. The reply to an edit carries the whole file, and "
+            "a reply past the session's message limit would end the run. The file is "
+            "unchanged. Do not try another way to change it; carry on with the rest of "
+            "the work and say in your final reply that this change was not made.")
+
+
 async def watch_claude_event(client, usage, message):
     """Persist an event and interrupt paid overage even if persistence failed.
 
@@ -555,6 +628,12 @@ class ClaudeBuilder:
         self.callback_calls.append(judged)
         decision = self.approver.decide(name, tool_input)
         reason = None if decision.allowed else decision.reason
+        if reason is None:
+            reason = edit_too_large(name, tool_input, self.cwd)
+            if reason is not None:
+                self.approver.refusals.append(
+                    {"tool": name, "reason": reason,
+                     "detail": str((tool_input or {}).get(EDIT_TOOLS[name]))[:300]})
         if reason is None and name in CLAUDE_RULE_HOOK_TOOLS:
             event = dict(hook_input)
             event.setdefault("hook_event_name", "PreToolUse")
@@ -612,7 +691,8 @@ class ClaudeBuilder:
                                   max_turns=self.max_turns, resume=self.resume,
                                   stderr=self.stderr.append,
                                   mcp_servers=self.mcp_servers(), strict_mcp_config=True,
-                                  settings=CLAUDE_NO_HOOKS, env=dict(CLAUDE_MCP_ENV))
+                                  settings=CLAUDE_NO_HOOKS, env=dict(CLAUDE_MCP_ENV),
+                                  max_buffer_size=CLAUDE_MAX_MESSAGE_BYTES)
 
     async def start(self):
         missing = [name for name in (CHECK_HELPER, *codex_rules.FROZEN_LISTS,
@@ -632,7 +712,18 @@ class ClaudeBuilder:
         await self._client.connect()
 
     async def turn(self, name, prompt):
-        """Send one prompt and collect the session's answer to it."""
+        """Send one prompt and collect the session's answer to it. A session ended by a
+        message past ``CLAUDE_MAX_MESSAGE_BYTES`` is raised as a ``ProviderError`` that
+        says so; the partial transcript stays in ``last_messages`` as for any failure."""
+        try:
+            return await self._turn(name, prompt)
+        except Exception as exc:
+            explained = message_too_large(exc)
+            if explained is None:
+                raise
+            raise explained from exc
+
+    async def _turn(self, name, prompt):
         # Every piece of turn-local state is set first, before anything that can raise
         # (decision 39, R47-1): a turn that fails at any point records nothing of an
         # earlier turn. The messages list is kept on the session as it grows, so a turn
@@ -651,7 +742,7 @@ class ClaudeBuilder:
         started = time.time()
         await self._client.query(prompt)
         async for message in self._client.receive_response():
-            messages.append(jsonable(message))
+            messages.append(transcript_copy(message))
             kind = type(message).__name__
             # Tool results come back in user messages; collected from every message's
             # blocks before any check on the message can raise (plan 10.7, as R49-1).
@@ -1499,12 +1590,19 @@ class ClaudeReviewer:
                                   output_format={"type": "json_schema", "schema": schema},
                                   max_turns=self.max_turns, stderr=self.stderr.append,
                                   mcp_servers=servers, strict_mcp_config=True,
-                                  settings=CLAUDE_NO_HOOKS)
+                                  settings=CLAUDE_NO_HOOKS,
+                                  max_buffer_size=CLAUDE_MAX_MESSAGE_BYTES)
 
     def review(self, prompt, schema):
         """Run one review round. The loop calls this in a worker thread, where no
         event loop is running, so the session runs its own."""
-        return asyncio.run(self._review(prompt, schema))
+        try:
+            return asyncio.run(self._review(prompt, schema))
+        except Exception as exc:
+            explained = message_too_large(exc)
+            if explained is None:
+                raise
+            raise explained from exc
 
     async def _review(self, prompt, schema):
         if self._client_factory is None:
@@ -1540,7 +1638,7 @@ class ClaudeReviewer:
                     raise ProviderError("probes is not connected with exactly run_probe")
             await client.query(with_marker(prompt))
             async for message in client.receive_response():
-                messages.append(jsonable(message))
+                messages.append(transcript_copy(message))
                 kind = type(message).__name__
                 # Every block is collected before any check on its message can raise,
                 # so a failed session's record still holds it (as R49-1 and plan 10.7
@@ -1606,7 +1704,8 @@ async def probe_claude(model, *, cwd, client_factory=None, on_event=None):
     options = ClaudeAgentOptions(cwd=str(cwd), model=model, max_turns=1,
                                  tools=[], allowed_tools=[], mcp_servers={},
                                  strict_mcp_config=True, setting_sources=[],
-                                 settings=CLAUDE_NO_HOOKS)
+                                 settings=CLAUDE_NO_HOOKS,
+                                 max_buffer_size=CLAUDE_MAX_MESSAGE_BYTES)
     client = factory(options=options)
     usage = limits.ClaudeUsage()
     events, result, init_model = [], None, None
