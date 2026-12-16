@@ -1,6 +1,6 @@
 # Book Dragon - Agent Instructions
 
-**Last updated:** 2026-12-07
+**Last updated:** 2026-12-16
 
 This is the AI Operating System project. It is a modular workspace organised into directories that each serve a specific purpose. These instructions define the universal rules that every AI assistant must follow when working in this project.
 
@@ -47,7 +47,7 @@ At the start of every new session, before doing anything else:
 
 Do not skip step 0 or steps 1 to 13. Do not summarise what you have read back to the user unless they ask. After finishing steps 1 to 13, greet the user by name (from `USER.md`), choosing the salutation that matches the current local time (from `get_timestamp` or `date`): use **Good morning** before 12:00, **Good afternoon** from 12:00 to 17:59, and **Good evening** from 18:00 onward. Then ask what they want to work on today - or, if a handoff was surfaced in step 12, offer to resume it.
 
-**Orchestrated sessions are the one exception.** A session that a review-orchestration run starts for an automated writer/reviewer loop skips steps 0 to 14 and the greeting when its first prompt line begins, verbatim, `Orchestrated session: skip the AGENTS.md session-startup sequence.` Startup acknowledges the handoff and memory-diff watermarks and writes logs, so an automated session running it would consume state the user's own next session relies on. The marker lives only in the prompt of the sessions the orchestrator starts, never in a file or setting, so nothing is left switched on if a run crashes. Everything else still applies: every hook, step 15, and every other rule in this file. The user starting the run is the permission for the work its brief describes, and nothing outside that brief.
+**Orchestrated sessions are the one exception.** A session that a review-orchestration run starts for an automated writer/reviewer loop, or that a rule-probes run starts to measure one rule, skips steps 0 to 14 and the greeting when its first prompt line begins, verbatim, `Orchestrated session: skip the AGENTS.md session-startup sequence.` Startup acknowledges the handoff and memory-diff watermarks and writes logs, so an automated session running it would consume state the user's own next session relies on. The marker lives only in the prompt of the sessions those two tools start, never in a file or setting, so nothing is left switched on if a run crashes. Everything else still applies: every hook, step 15, and every other rule in this file. The user starting the run is the permission for the work its brief or probe describes, and nothing outside that brief or probe.
 
 Once the task is known and context is read (steps 14 and 15), follow "Explicit permission required" before executing anything.
 
