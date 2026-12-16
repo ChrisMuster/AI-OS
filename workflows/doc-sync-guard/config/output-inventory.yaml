@@ -204,6 +204,13 @@ rows:
     doc_sync: E10
     provenance: ["sweep-1"]
 
+  - path: "workflows/rule-probes/results/*"
+    assertion: assert-ignored
+    example: "workflows/rule-probes/results/example-run/record.json"
+    seed: true
+    doc_sync: E10
+    provenance: ["sweep-1"]
+
   - path: "workflows/reddit-collector/collections/"
     assertion: assert-ignored
     example: "workflows/reddit-collector/collections/example/posts/example.md"
@@ -380,6 +387,12 @@ rows:
     provenance: ["sweep-1"]
 
   - path: "workflows/knowledge-graph/index/CONTEXT.md"
+    assertion: assert-tracked
+    seed: false
+    doc_sync: checked
+    provenance: ["sweep-1"]
+
+  - path: "workflows/rule-probes/results/CONTEXT.md"
     assertion: assert-tracked
     seed: false
     doc_sync: checked

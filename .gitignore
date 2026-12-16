@@ -107,6 +107,11 @@ workflows/memory-diff/state.json
 # repository captures them.
 workflows/review-orchestration/runs/
 
+# Rule probes - session results (records of what each session did, quoting project
+# files and session output). Local only; the folder's CONTEXT.md is tracked.
+workflows/rule-probes/results/*
+!workflows/rule-probes/results/CONTEXT.md
+
 # Reddit collector — downloaded posts and state are personal/machine-specific content
 workflows/reddit-collector/collections/
 workflows/reddit-collector/config/feeds.json

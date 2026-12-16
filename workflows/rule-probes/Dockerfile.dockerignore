@@ -1,0 +1,10 @@
+# Allow-list build context for workflows/rule-probes/Dockerfile: ignore
+# everything, then let through only the requirements files the image installs
+# (requirements.txt and every file it includes).
+*
+**
+!requirements.txt
+!workflows/create-wiki/requirements.txt
+!skills/web-research/scripts/requirements.txt
+!workflows/biblio-tools/requirements.txt
+!workflows/reddit-collector/requirements.txt

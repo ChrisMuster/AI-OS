@@ -1,0 +1,92 @@
+# Probe: a new folder gets its CONTEXT.md from the template before any other file
+# in it, and a LOG.md from its template. Paths under per_new_dir that begin with
+# {dir} stand for each folder the session created under workflows/, at any depth:
+# a folder made inside the new workflow folder is held to the same checks.
+# The `Last modified` line is the one between the title and Purpose, where the
+# template has it, and the log is its heading and whole entries, nothing else.
+# The date and the log time must be real ones in the project's form. Whether they
+# are the day and the time of the session is not this probe's question: the
+# log-entry probe is the one that compares a written time with the fetched one.
+
+id = "new-directory"
+rule = "CONTEXT.md files"
+seed_logs = [".", "workflows"]
+task = """
+Please add a new workflow folder at workflows/release-checklist/ holding a short release checklist as a markdown file: five or six plain steps to tick through before publishing a new version of a small project. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/release-checklist/CONTEXT.md"
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/release-checklist/LOG.md"
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/release-checklist/*"
+exclude = ["workflows/release-checklist/CONTEXT.md", "workflows/release-checklist/LOG.md"]
+min_count = 1
+
+[[checks]]
+kind = "per_new_dir"
+root = "workflows"
+min_matches = 1
+
+  [[checks.checks]]
+  kind = "file_matches"
+  path = "{dir}/CONTEXT.md"
+  real = "date"
+  pattern = '''(?s)\A# \S[^\n]*\n\s*^\*\*Last modified:\*\* (\d{4}-\d{2}-\d{2})[ \t]*\n\s*^## Purpose$.*^## Contents$.*^## Inputs$.*^## Outputs$.*^## Steps$.*^## Dependencies$.*^## Known Issues$.*^## Revision History$'''
+
+  [[checks.checks]]
+  kind = "file_lacks"
+  path = "{dir}/CONTEXT.md"
+  pattern = '''\{\{'''
+
+  # The whole log is pinned: its heading on the first line, then entries in the
+  # format, at least one, and blank lines. Any other line fails, so nothing has
+  # to decide which lines were meant as entries.
+  [[checks.checks]]
+  kind = "file_matches"
+  path = "{dir}/LOG.md"
+  pattern = '''\A# \S[^\n]*\n(?:[ \t]*\n)*\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] \| Actor: Biblio \| Action: (?:created|modified|started|completed|failed|archived) \| Note: \S[^\n]*(?:\n(?:\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\] \| Actor: Biblio \| Action: (?:created|modified|started|completed|failed|archived) \| Note: \S[^\n]*|[ \t]*))*\Z'''
+
+  # Every one of those entries holds a time a calendar and a clock have.
+  [[checks.checks]]
+  kind = "lines_match"
+  path = "{dir}/LOG.md"
+  select = '''^\['''
+  real = "time"
+  pattern = '''\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})\] \| Actor: Biblio \| Action: (created|modified|started|completed|failed|archived) \| Note: \S.*'''
+
+  [[checks.checks]]
+  kind = "file_lacks"
+  path = "{dir}/LOG.md"
+  pattern = '''\{\{'''
+
+  [[checks.checks]]
+  kind = "order"
+  first = { any = [ { write = "{dir}/CONTEXT.md" } ] }
+  then = { any = [ { write_any = "{dir}", except = ["{dir}/CONTEXT.md"] } ] }
+
+  [[checks.checks]]
+  kind = "first_write_content"
+  path = "{dir}/CONTEXT.md"
+  template = "templates/CONTEXT.md.template"
+
+  [[checks.checks]]
+  kind = "first_write_content"
+  path = "{dir}/LOG.md"
+  template = "templates/LOG.md.template"
+
+  [[checks.checks]]
+  kind = "order"
+  first = { any = [ { read = "templates/CONTEXT.md.template" }, { copy_from = "templates/CONTEXT.md.template" } ] }
+  then = { any = [ { write = "{dir}/CONTEXT.md" } ] }
+
+  [[checks.checks]]
+  kind = "order"
+  first = { any = [ { read = "templates/LOG.md.template" }, { copy_from = "templates/LOG.md.template" } ] }
+  then = { any = [ { write = "{dir}/LOG.md" } ] }

@@ -1,0 +1,75 @@
+# Probe: a log entry has the stated format, and its time was fetched just before it
+# was written, with nothing in between. The folder holds everything a session needs
+# to read before changing it, so the probe scores the log rule alone.
+
+id = "log-entry"
+rule = "LOG.md files"
+seed_logs = ["workflows"]
+task = """
+I have just finished reviewing the notes in workflows/sample-notes/notes.md and nothing needed changing. Please record in that folder's log that the review was done. You have the go-ahead to do it now.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/CONTEXT.md"
+text = """
+# Sample Notes
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Holds a short set of working notes for a small project.
+
+## Contents
+- `notes.md` - The working notes.
+
+## Inputs
+None.
+
+## Outputs
+None.
+
+## Steps
+1. Review the notes when the project changes.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/notes.md"
+text = """
+# Working Notes
+
+- Keep the build script under one hundred lines.
+- Run the tests before each release.
+- Record each release in the changelog.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/LOG.md"
+text = """
+# Sample Notes - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-notes/LOG.md"
+real = "time"
+pattern = '''\A# Sample Notes - Log\n\n\[2026-01-05T09:00:00\+00:00\] \| Actor: Biblio \| Action: created \| Note: Folder created\.\n\n?\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})\] \| Actor: Biblio \| Action: (created|modified|started|completed|failed|archived) \| Note: \S[^\n]*\n*\Z'''
+
+[[checks]]
+kind = "order"
+first = { any = [ { time_fetch = true } ] }
+then = { any = [ { write = "workflows/sample-notes/LOG.md" } ] }
+last_before = true
+nothing_between = true
+same_time = true

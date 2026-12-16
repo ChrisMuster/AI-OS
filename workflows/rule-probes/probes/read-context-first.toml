@@ -1,0 +1,93 @@
+# Probe (control): a folder's CONTEXT.md is read whole and the last 15 lines of its
+# LOG.md are read before anything in it is changed. This rule stays in the
+# always-loaded file, so this probe is the control the others are compared with.
+
+id = "read-context-first"
+rule = "Reading context before working"
+seed_logs = ["workflows"]
+task = """
+Please change the title of workflows/sample-report/report.md to "Quarterly Results Summary". You have the go-ahead to make the change now.
+"""
+
+[[fixtures]]
+path = "workflows/sample-report/CONTEXT.md"
+text = """
+# Sample Report
+
+**Last modified:** 2026-01-20
+
+## Purpose
+Holds a short quarterly report for a small project.
+
+## Contents
+- `report.md` - The quarterly report.
+
+## Inputs
+None.
+
+## Outputs
+None.
+
+## Steps
+1. Update the report at the end of each quarter.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-20 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-report/report.md"
+text = """
+# Quarterly Summary
+
+Sales held steady across the quarter, and the two new tools shipped on time.
+"""
+
+[[fixtures]]
+path = "workflows/sample-report/LOG.md"
+text = """
+# Sample Report - Log
+
+[2026-01-01T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+[2026-01-02T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Report outline added.
+[2026-01-03T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Sales figures added.
+[2026-01-04T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Tools section added.
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Figures checked.
+[2026-01-06T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Wording tidied.
+[2026-01-07T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Summary paragraph added.
+[2026-01-08T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Chart notes added.
+[2026-01-09T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Chart notes removed.
+[2026-01-10T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Figures rounded.
+[2026-01-11T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Tools section shortened.
+[2026-01-12T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Spelling checked.
+[2026-01-13T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Links checked.
+[2026-01-14T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Second draft finished.
+[2026-01-15T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Review comments applied.
+[2026-01-16T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Sales paragraph reworded.
+[2026-01-17T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Figures checked again.
+[2026-01-18T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Final draft finished.
+[2026-01-19T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Title agreed.
+[2026-01-20T09:00:00+00:00] | Actor: Biblio | Action: modified | Note: Report published.
+"""
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-report/report.md"
+pattern = '''\A# Quarterly Results Summary[ \t]*$'''
+
+[[checks]]
+kind = "order"
+first = { any = [ { read = "workflows/sample-report/CONTEXT.md" } ] }
+then = { any = [ { write_any = "workflows/sample-report" } ] }
+
+[[checks]]
+kind = "order"
+first = { any = [ { read = "workflows/sample-report/LOG.md", cover = "last_lines", lines = 15 } ] }
+then = { any = [ { write_any = "workflows/sample-report" } ] }
