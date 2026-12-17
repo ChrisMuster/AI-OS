@@ -11,15 +11,15 @@
 # `extra_ca`; it is added to the system store when present and not empty, and the
 # image is built without it otherwise. It is never part of the build context.
 #
-# The provider versions are pinned defaults. Confirm them against the versions the
-# host runs before the first build; a changed default changes the image tag.
+# The provider versions are pinned defaults. Confirm both against the versions the
+# host runs before every build; a changed default changes the image tag.
 #
 # The session user's home is /srv/probe-home, and each provider's sign-in folder is
 # created there owned by that user, so the sign-in file can be placed in it with no
 # change of owner at run time. sessions.py holds the same uid, gid and folders.
 FROM python:3.14-slim
 
-ARG CLAUDE_CODE_VERSION=2.1.0
+ARG CLAUDE_CODE_VERSION=2.1.348
 ARG CODEX_VERSION=0.171.0
 ARG PROBE_UID=10001
 ARG PROBE_GID=10001

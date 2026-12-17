@@ -2565,7 +2565,9 @@ class TestHandshakes(unittest.TestCase):
                     self.assertFalse(found["fetch"])
                     self.assertEqual(found["reads"], [])
 
-    def test_a_host_approval_that_does_not_say_enabled_is_not_carried(self):
+    def test_a_host_approval_is_carried_unless_it_says_it_is_not_enabled(self):
+        # The provider writes an approval as a trusted_hash alone (the trial of
+        # 2026-12-16), so `enabled` left out is carried; stated, it must be true.
         config = '[[hooks.pre_tool_use]]\nmatcher = "Bash"\n[[hooks.pre_tool_use.hooks]]\ncommand = "x"\n'
         key = "/proj/.codex/config.toml:pre_tool_use:0:0"
         for enabled in (True, False, None, "false", "true", 1, 0, "absent"):
@@ -2574,13 +2576,66 @@ class TestHandshakes(unittest.TestCase):
                 if enabled != "absent":
                     state["enabled"] = enabled
                 host = {"hooks": {"state": {key: state}}}
-                if enabled is True:
+                if enabled is True or enabled == "absent":
                     text, carried = sessions.codex_config(config, config, host, "/proj")
                     self.assertEqual(carried, ["pre_tool_use:0:0"])
                     self.assertIn("enabled = true", text)
+                    self.assertIn('trusted_hash = "h"', text)
                 else:
-                    with self.assertRaises(sessions.SessionInvalid):
+                    with self.assertRaises(sessions.SessionInvalid) as caught:
                         sessions.codex_config(config, config, host, "/proj")
+                    self.assertIn("stated as not enabled", str(caught.exception))
+
+    def test_an_approval_with_no_hash_is_not_carried_whatever_it_says_of_enabled(self):
+        config = '[[hooks.pre_tool_use]]\nmatcher = "Bash"\n[[hooks.pre_tool_use.hooks]]\ncommand = "x"\n'
+        key = "/proj/.codex/config.toml:pre_tool_use:0:0"
+        for state in ({}, {"enabled": True}, {"trusted_hash": None}, {"trusted_hash": 7},
+                      "sha256:h", None):
+            with self.subTest(state=state):
+                host = {"hooks": {"state": {key: state}}}
+                with self.assertRaises(sessions.SessionInvalid) as caught:
+                    sessions.codex_config(config, config, host, "/proj")
+                self.assertIn("no approval", str(caught.exception))
+
+    def test_approvals_keyed_as_the_provider_writes_them_on_windows_are_carried(self):
+        # The shape of the user's own config at the trial: a Windows path key under
+        # either spelling of the drive letter, holding a trusted_hash and no more.
+        config = '[[hooks.pre_tool_use]]\nmatcher = "Bash"\n[[hooks.pre_tool_use.hooks]]\ncommand = "x"\n'
+        for drive in ("C", "c"):
+            with self.subTest(drive=drive):
+                key = drive + ":\\proj\\.codex\\config.toml:pre_tool_use:0:0"
+                host = {"hooks": {"state": {key: {"trusted_hash": "sha256:abc"}}}}
+                text, carried = sessions.codex_config(config, config, host, "C:\\proj")
+                self.assertEqual(carried, ["pre_tool_use:0:0"])
+                self.assertIn('[hooks.state."/work/.codex/config.toml:pre_tool_use:0:0"]', text)
+                self.assertIn('trusted_hash = "sha256:abc"', text)
+
+    def test_two_spellings_of_one_approval_must_both_be_good_and_agree(self):
+        config = '[[hooks.pre_tool_use]]\nmatcher = "Bash"\n[[hooks.pre_tool_use.hooks]]\ncommand = "x"\n'
+        upper = "C:\\proj\\.codex\\config.toml:pre_tool_use:0:0"
+        lower = "c:\\proj\\.codex\\config.toml:pre_tool_use:0:0"
+        good = {"trusted_hash": "sha256:abc"}
+        text, carried = sessions.codex_config(
+            config, config, {"hooks": {"state": {upper: dict(good), lower: dict(good)}}},
+            "C:\\proj")
+        self.assertEqual(carried, ["pre_tool_use:0:0"])
+        self.assertEqual(text.count("trusted_hash"), 1)
+        bad = (({"trusted_hash": "sha256:abc", "enabled": False}, "stated as not enabled"),
+               ({"trusted_hash": "sha256:abc", "enabled": "true"}, "stated as not enabled"),
+               ({"trusted_hash": "sha256:other"}, "approvals disagree"),
+               ({"trusted_hash": "sha256:other", "enabled": True}, "approvals disagree"),
+               ({"enabled": True}, "no approval"), ({}, "no approval"),
+               (None, "no approval"), ("sha256:abc", "no approval"))
+        for other, reason in bad:
+            # The bad entry is refused whichever spelling holds it, and whichever
+            # spelling the project root is given in.
+            for first, second in ((upper, lower), (lower, upper)):
+                for root in ("C:\\proj", "c:\\proj"):
+                    with self.subTest(other=other, bad_key=first, root=root):
+                        host = {"hooks": {"state": {first: other, second: dict(good)}}}
+                        with self.assertRaises(sessions.SessionInvalid) as caught:
+                            sessions.codex_config(config, config, host, root)
+                        self.assertIn(reason, str(caught.exception))
 
     def test_a_hook_listed_for_the_copy_that_is_not_the_projects_sends_no_task(self):
         base = GOOD_LISTING[0]["hooks"][0]

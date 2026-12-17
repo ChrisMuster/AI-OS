@@ -521,7 +521,7 @@ def _root_spellings(root):
 
 def codex_config(commit_config, live_config, host_config, live_root):
     """The in-container config: trust /work and carry over each approval that is
-    trusted and enabled on the host and whose hook is unchanged at the commit,
+    trusted and not switched off on the host and whose hook is unchanged at the commit,
     re-keyed to /work. Returns (toml text, carried hook names). Raises SessionInvalid
     naming any hook not carried over."""
     at_commit = hook_definitions(commit_config)
@@ -533,20 +533,31 @@ def codex_config(commit_config, live_config, host_config, live_root):
     for key in sorted(at_commit):
         event, g, c = key
         label = f"{event}:{g}:{c}"
-        state = None
-        for spelling in _root_spellings(live_root):
+        # The host may hold the approval under either spelling of the drive letter,
+        # or both (both were there at the trial). Every entry found is read and all
+        # must agree: none answers for another.
+        found = []
+        for spelling in dict.fromkeys(_root_spellings(live_root)):
             windows = (len(spelling) > 1 and spelling[1] == ":") or "\\" in spelling
             sep = "\\" if windows else "/"
             prefix = spelling.rstrip("\\/") + sep + ".codex" + sep + "config.toml"
-            state = states.get(f"{prefix}:{label}") or state
-        if not isinstance(state, dict) or not isinstance(state.get("trusted_hash"), str):
+            if f"{prefix}:{label}" in states:
+                found.append(states[f"{prefix}:{label}"])
+        if not found or not all(isinstance(s, dict) and isinstance(s.get("trusted_hash"), str)
+                                for s in found):
             refused.append(f"{label} (no approval)")
             continue
-        # The approval must itself say the hook is enabled: a state left out, or
-        # anything but true, is not carried in as enabled.
-        if state.get("enabled") is not True:
-            refused.append(f"{label} (not stated as enabled)")
+        # The provider writes an approval as a trusted_hash alone (seen at the trial
+        # of 2026-12-16), so `enabled` left out is read as the provider reads it.
+        # Where it is stated it must be exactly true. The in-container listing is
+        # still held to trusted and enabled before any task (codex_hooks_listed).
+        if any("enabled" in s and s["enabled"] is not True for s in found):
+            refused.append(f"{label} (stated as not enabled)")
             continue
+        if len({s["trusted_hash"] for s in found}) != 1:
+            refused.append(f"{label} (approvals disagree)")
+            continue
+        state = found[0]
         if live.get(key) != at_commit[key]:
             refused.append(f"{label} (changed since the approval)")
             continue
@@ -556,7 +567,7 @@ def codex_config(commit_config, live_config, host_config, live_root):
     if refused:
         raise SessionInvalid(f"{INVALID_HOOKS}: hook(s) not approved for this commit: "
                              f"{', '.join(refused)}. Approve each on the live project in the "
-                             "usual way, then run again.")
+                             "usual way (and switch on any that is off), then run again.")
     return "\n".join(lines) + "\n", carried
 
 
