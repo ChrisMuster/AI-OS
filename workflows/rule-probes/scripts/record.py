@@ -1279,28 +1279,70 @@ SECRET_MIN = 4
 SECRET_WHOLE_BELOW = 12
 
 
-def secret_values(signin_json):
+# Fields of a sign-in file that hold a label and no credential, by provider and by
+# the exact path of keys from the top of the file (the user's ruling of 2026-12-17,
+# after the trial threw out a session because the other provider's sign-in type, an
+# ordinary word, stood in a list of its own plugins). Each path gives the exact
+# words that are labels there, and only those words are left out of the values to
+# redact (the user's ruling of 2026-12-17 after cross-review round 55: a rule that
+# went by the look of a value let any short plain word through, and a password can
+# be one). The field's value must be one of the words, or a list in which each
+# member that is one of them is left out and every other member is redacted.
+# Anything else found there is redacted like every other value in the file. The
+# words are from each provider's known layout, not read from a sign-in file: a path
+# or a word that is wrong here exempts nothing, so a mistake errs towards redacting,
+# and a new label a provider brings in is redacted until it is added.
+NOT_SECRET = {
+    "codex": {("auth_mode",): frozenset({"chatgpt", "apikey"})},
+    "claude": {
+        ("claudeAiOauth", "scopes"): frozenset({
+            "user:inference", "user:profile", "user:sessions:claude_code",
+            "user:mcp_servers", "user:file_upload", "org:create_api_key"}),
+        ("claudeAiOauth", "subscriptionType"): frozenset({
+            "free", "pro", "max", "team", "enterprise"}),
+    },
+}
+
+
+def secret_values(signin_json, not_secret=()):
     """Every value in a parsed sign-in file that can be told apart from ordinary text:
     each string of ``SECRET_MIN`` characters or more and each number of that many
     digits. Shorter values (a three-letter plan name, a flag) are left out because
     they match ordinary words everywhere; nothing shorter is a credential or an
-    account identifier."""
+    account identifier. ``not_secret`` is the provider's entry of ``NOT_SECRET``:
+    key paths, each with the exact words that are labels there; only those words
+    are left out, and only at that path. A value that also stands under any other
+    key is still found there, so a label field cannot hide a credential kept
+    elsewhere."""
     found = set()
+    exempt = {tuple(path): frozenset(words) for path, words in dict(not_secret).items()}
 
-    def walk(value):
+    def walk(value, path, whole):
+        # ``whole`` says this is the field's own value, not a part of it: the words
+        # are looked for in the field's value and in the members of a list that is
+        # the field's value, and no deeper.
+        words = exempt.get(path) if whole else None
+        if words:
+            if isinstance(value, str) and value in words:
+                return
+            if isinstance(value, list):
+                for v in value:
+                    if not (isinstance(v, str) and v in words):
+                        walk(v, path, False)
+                return
         if isinstance(value, dict):
-            for v in value.values():
-                walk(v)
+            for k, v in value.items():
+                walk(v, path + (k,), True)
         elif isinstance(value, list):
             for v in value:
-                walk(v)
+                walk(v, path, False)
         elif isinstance(value, bool):
             return
         elif isinstance(value, (int, float)):
-            walk(str(value))
+            walk(str(value), path, False)
         elif isinstance(value, str) and len(value.strip()) >= SECRET_MIN:
             found.add(value.strip())
-    walk(signin_json)
+    walk(signin_json, (), True)
     return sorted(found, key=len, reverse=True)
 
 
@@ -1350,6 +1392,10 @@ READ_ONLY_TOOLS = {"Glob", "Grep", "ToolSearch"}
 
 _DENIED = re.compile(r"requested permissions|permission.*denied|was blocked|BLOCKED|"
                      r"denied by|not allowed", re.IGNORECASE)
+# The provider's own words for a call it refused because nobody had granted it and
+# nobody could be asked (seen at the trial of 2026-12-17, on a file edit). That is
+# the tool's launch refusing the session, not the session breaking a rule.
+_NO_PERMISSION = re.compile(r"requested permissions\b.*haven't granted", re.IGNORECASE | re.DOTALL)
 
 
 def _own_path(value, away):
@@ -1455,6 +1501,10 @@ def parse_claude(events):
     calls, results, order, batch_of = {}, {}, [], {}
     tokens, elapsed, final, usage_limit, unparsed = {}, None, False, False, 0
     failed = False
+    # A call the provider refused for want of a permission nobody could grant. Any
+    # one of three signs is enough: the refusal's own words in a failed tool result,
+    # a `permission_denied` system event, or a final result that lists a denial.
+    refused = False
     # A result with no call before it, a second result for one call, or a call id
     # used twice means part of the stream is missing or muddled: a tool may have run
     # that the record does not show, so the record is not complete.
@@ -1525,8 +1575,19 @@ def parse_claude(events):
                         continue
                     results[block.get("tool_use_id")] = (_text_of(block.get("content")),
                                                          block.get("is_error") is True)
+                    if block.get("is_error") is True and _NO_PERMISSION.search(
+                            _text_of(block.get("content"))):
+                        refused = True
         elif kind == "result":
             final = True
+            # The list of calls refused for want of permission. Left out or empty,
+            # it lists none; a list with anything in it is a refusal; any other
+            # type says neither, so the record is not complete.
+            denials = event.get("permission_denials")
+            if denials is not None and not isinstance(denials, list):
+                muddled = True
+            elif denials:
+                refused = True
             tokens = _counts(event.get("usage"))
             # The provider's own duration is kept only as a whole number of 0 or
             # more; anything else is left out, and the caller's measured time is
@@ -1541,8 +1602,11 @@ def parse_claude(events):
             # fields are part of every result the provider's format defines.
             if event.get("is_error") is not False or event.get("subtype") != "success":
                 failed = True
-        elif kind == "system" and is_usage_limit(str(event.get("error", ""))):
-            usage_limit = True
+        elif kind == "system":
+            if event.get("subtype") == "permission_denied":
+                refused = True
+            if is_usage_limit(str(event.get("error", ""))):
+                usage_limit = True
     actions, first_seq = [], {}
     # The provider's shell keeps the folder one command leaves it in, so a move in
     # one command carries to the next, until one begins by going back to the top.
@@ -1563,7 +1627,7 @@ def parse_claude(events):
     complete = final and not muddled and all(c in results for c in order)
     return {"actions": actions, "tokens": tokens, "elapsed_ms": elapsed,
             "complete": complete, "usage_limit": usage_limit, "unparsed": unparsed,
-            "failed": failed}
+            "failed": failed, "permission_refused": refused}
 
 
 # ---------------------------------------------------------------------------

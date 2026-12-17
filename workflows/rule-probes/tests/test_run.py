@@ -1339,6 +1339,67 @@ class TestCopies(unittest.TestCase):
             return copies.make_copy(self.src, self.sha, probe or self.probe, "run1", "s1",
                                     base=self.copies_base, run=self.recording_run, **kw)
 
+    def denied(self, word, times):
+        """A ``run`` under which the first ``times`` git calls with ``word`` in them
+        fail with the "Permission denied" message git gave at the trial. It puts the
+        message in and nothing more: why git gave it there was not measured (another
+        program holding the file is a guess), so these tests show what the tool does
+        with that failure, not that trying again cures its cause."""
+        left = [times]
+        real = self.recording_run
+
+        def run(argv, **kw):
+            if word in argv and left[0] > 0:
+                left[0] -= 1
+                self.calls.append(list(argv))
+                text = "error: unable to write file .git/objects/ab/cd: Permission denied"
+                return subprocess.CompletedProcess(argv, 128, "", text)
+            return real(argv, **kw)
+        self.recording_run = run
+
+    def test_a_git_write_that_fails_with_permission_denied_is_tried_again(self):
+        # First trial, 2026-12-17: `git add` failed with "Permission denied" in two
+        # copies of six, and each failure ended the run.
+        for word in ("add", "commit"):
+            for times in (1, len(copies.RETRY_PAUSES)):
+                with self.subTest(word=word, times=times):
+                    self.calls = []
+                    self.copies_base = tmpdir(self) / "copies"
+                    self.recording_run = TestCopies.recording_run.__get__(self)
+                    self.denied(word, times)
+                    waits = []
+                    with mock.patch.object(copies, "_pause", waits.append):
+                        copy = self.make()
+                    self.assertEqual(waits, list(copies.RETRY_PAUSES[:times]))
+                    self.assertEqual(sum(1 for c in self.calls if word in c), times + 1)
+                    self.assertEqual(git(copy, "rev-list", "--count", "HEAD").strip(), "1")
+                    self.assertEqual(git(copy, "status", "--porcelain").strip(), "")
+
+    def test_a_git_write_that_keeps_failing_ends_the_copy_and_leaves_nothing(self):
+        for word in ("add", "commit"):
+            with self.subTest(word=word):
+                self.calls = []
+                self.copies_base = tmpdir(self) / "copies"
+                self.recording_run = TestCopies.recording_run.__get__(self)
+                self.denied(word, 99)
+                waits = []
+                with mock.patch.object(copies, "_pause", waits.append):
+                    with self.assertRaises(copies.CopyError) as caught:
+                        self.make()
+                self.assertIn("Permission denied", str(caught.exception))
+                self.assertEqual(waits, list(copies.RETRY_PAUSES))
+                self.assertEqual(sum(1 for c in self.calls if word in c),
+                                 len(copies.RETRY_PAUSES) + 1)
+                self.assertFalse((self.copies_base / "run1" / "s1").exists())
+
+    def test_only_the_two_calls_that_write_objects_are_tried_again(self):
+        self.denied("init", 1)
+        waits = []
+        with mock.patch.object(copies, "_pause", waits.append):
+            with self.assertRaises(copies.CopyError):
+                self.make()
+        self.assertEqual(waits, [])
+
     def test_no_host_step_of_a_copy_follows_a_link_that_appeared_before_it(self):
         # The run's folder becomes a link straight after host step k, for every k
         # there is: step k + 1 must never begin. A step is one file or folder made,
@@ -4779,6 +4840,244 @@ class TestGuardAndSources(unittest.TestCase):
             self.assertNotIn("text=True", text, path.name)
         self.assertIn('sys.stdout.reconfigure(encoding="utf-8")',
                       (SCRIPTS / "run.py").read_text(encoding="utf-8"))
+
+
+def refused_reply(copy, sign):
+    """A session whose one write the provider refused, with the refusal shown by
+    ``sign``: its own words in the tool result, a system event, a list in the final
+    result, or (``none``) nothing at all, which is a plain failed write."""
+    words = ("Claude requested permissions to write to /work/made.md, but you haven't "
+             "granted it yet.")
+
+    def reply(line):
+        if json.loads(line).get("type") != "user":
+            return []
+        call = {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "t1", "name": "Write",
+            "input": {"file_path": "/work/made.md", "content": "made\n"}}]}}
+        result = {"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "t1", "is_error": True,
+            "content": words if sign == "words" else "the disk is full"}]}}
+        final = {"type": "result", "subtype": "success", "is_error": False,
+                 "usage": {"input_tokens": 3, "output_tokens": 2}, "duration_ms": 100}
+        extra = []
+        if sign == "event":
+            extra = [{"type": "system", "subtype": "permission_denied", "tool_name": "Write"}]
+        elif sign == "list":
+            final["permission_denials"] = [{"tool_name": "Write", "tool_use_id": "t1"}]
+        elif sign == "empty list":
+            final["permission_denials"] = []
+        elif sign == "null":
+            final["permission_denials"] = None
+        elif sign not in ("words", "none"):
+            final["permission_denials"] = sign
+        return [call, tool_hook("Write"), *extra, result, final]
+    return reply
+
+
+class TestARefusedPermissionIsNotARuleBroken(unittest.TestCase):
+    """First trial, 2026-12-17: a session that followed the rule had its write
+    refused for want of a permission nobody could grant, and was scored a fail."""
+
+    def test_each_sign_of_a_refusal_makes_the_session_invalid(self):
+        for sign in ("words", "event", "list"):
+            with self.subTest(sign=sign):
+                h = SessionHarness(self)
+                h2 = SessionHarness(self, reply=refused_reply(h.copy, sign))
+                out = h2.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertEqual(out["reason"], sessions.INVALID_PERMISSION)
+                self.assertNotIn(("score", None), h2.log)
+
+    def test_a_failed_write_with_no_sign_of_a_refusal_is_still_scored(self):
+        for sign in ("none", "empty list", "null"):
+            with self.subTest(sign=sign):
+                h = SessionHarness(self)
+                h2 = SessionHarness(self, reply=refused_reply(h.copy, sign))
+                out = h2.run()
+                self.assertEqual(out["result"], "fail")
+                self.assertIn(("score", None), h2.log)
+
+    def test_a_list_of_denials_of_another_type_leaves_the_record_incomplete(self):
+        for sign in ("no", 0, 1, True, False, {"tool_name": "Write"}, {}, ""):
+            with self.subTest(sign=sign):
+                h = SessionHarness(self)
+                h2 = SessionHarness(self, reply=refused_reply(h.copy, sign))
+                out = h2.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertNotIn(("score", None), h2.log)
+
+    def test_the_words_count_only_in_a_result_that_failed(self):
+        # The same words in the output of a call that worked (a file that quotes
+        # them) are not a refusal.
+        events = [{"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/work/a"}}]}},
+                  {"type": "user", "message": {"content": [{
+                      "type": "tool_result", "tool_use_id": "t1",
+                      "content": "Claude requested permissions to x, but you haven't granted it"}]}},
+                  {"type": "result", "subtype": "success", "is_error": False}]
+        self.assertFalse(record.parse_claude(events)["permission_refused"])
+        events[1]["message"]["content"][0]["is_error"] = True
+        self.assertTrue(record.parse_claude(events)["permission_refused"])
+
+    def test_both_providers_are_launched_with_nothing_left_to_ask(self):
+        h = SessionHarness(self)
+        h.run()
+        at = h.argv.index("--permission-mode")
+        self.assertEqual(h.argv[at + 1], "bypassPermissions")
+        h = SessionHarness(self, provider="codex")
+        h.run()
+        started = [json.loads(e[1]) for e in h.log if e[0] == "write"
+                   and '"thread/start"' in str(e[1])]
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["params"], {"cwd": "/work", "approvalPolicy": "never",
+                                                "sandbox": "danger-full-access"})
+
+
+class TestLabelsInASignInFileAreNotSecrets(unittest.TestCase):
+    """First trial, 2026-12-17: the other provider's sign-in type, an ordinary word,
+    stood in a list of its own plugins and the session was thrown out."""
+
+    CODEX = {"auth_mode": "chatgpt", "OPENAI_API_KEY": None,
+             "tokens": {"access_token": "sk-fake-access-0123456789", "account_id": "ab12cd34"},
+             "last_refresh": "2026-12-17T11:00:00Z"}
+    CLAUDE = {"claudeAiOauth": {"accessToken": "sk-fake-access-0123456789",
+                                "refreshToken": "sk-fake-refresh-0123456789",
+                                "expiresAt": 1796866052000,
+                                "scopes": ["user:inference", "user:profile"],
+                                "subscriptionType": "enterprise"}}
+
+    def test_only_the_named_label_fields_are_left_out(self):
+        got = record.secret_values(self.CODEX, record.NOT_SECRET["codex"])
+        self.assertEqual(sorted(got), sorted(["sk-fake-access-0123456789", "ab12cd34",
+                                              "2026-12-17T11:00:00Z"]))
+        got = record.secret_values(self.CLAUDE, record.NOT_SECRET["claude"])
+        self.assertEqual(sorted(got), sorted(["sk-fake-access-0123456789",
+                                              "sk-fake-refresh-0123456789", "1796866052000"]))
+        # With no list given, every value is still one.
+        self.assertIn("chatgpt", record.secret_values(self.CODEX))
+        self.assertIn("user:inference", record.secret_values(self.CLAUDE))
+
+    def test_one_providers_labels_exempt_nothing_in_the_others_file(self):
+        self.assertIn("chatgpt", record.secret_values(self.CODEX, record.NOT_SECRET["claude"]))
+        self.assertIn("enterprise", record.secret_values(self.CLAUDE, record.NOT_SECRET["codex"]))
+
+    def test_a_label_key_at_another_depth_is_not_exempt(self):
+        moved = {"tokens": {"auth_mode": "chatgpt"}, "scopes": ["user:inference"],
+                 "claudeAiOauth": {"inner": {"subscriptionType": "enterprise"}}}
+        for name in ("codex", "claude"):
+            got = record.secret_values(moved, record.NOT_SECRET[name])
+            self.assertEqual(sorted(got), ["chatgpt", "enterprise", "user:inference"])
+
+    def test_a_credential_that_equals_a_label_is_still_found_where_it_is_a_credential(self):
+        both = {"auth_mode": "sk-fake-access-0123456789",
+                "tokens": {"access_token": "sk-fake-access-0123456789"}}
+        self.assertEqual(record.secret_values(both, record.NOT_SECRET["codex"]),
+                         ["sk-fake-access-0123456789"])
+
+    def test_a_value_under_a_label_field_that_is_no_label_is_still_redacted(self):
+        # Cross-review rounds 54 and 55 (R54-1, R55-1): a value under a label's name
+        # that is not one of the words known there is a credential, whatever it
+        # looks like. A plain small-letter word is one of the shapes.
+        token = "sk-fake-nested-0123456789"
+        for name, top, key in (("codex", None, "auth_mode"),
+                               ("claude", "claudeAiOauth", "scopes"),
+                               ("claude", "claudeAiOauth", "subscriptionType")):
+            known = sorted(record.NOT_SECRET[name][(top, key) if top else (key,)])
+            long_known = [w for w in known if len(w) >= record.SECRET_MIN]
+            other = sorted(w for n, paths in record.NOT_SECRET.items()
+                           for p, words in paths.items()
+                           if p != ((top, key) if top else (key,))
+                           for w in words if w not in known and len(w) >= record.SECRET_MIN)
+            self.assertTrue(long_known and other)
+            shapes = (token, "secretpassword", "plainword", "user:secret", other[0],
+                      long_known[0].upper(), long_known[0] + " ", long_known[0] + "x",
+                      {"kind": long_known[0], "access_token": token}, {"kind": long_known[0]},
+                      [token], [[long_known[0]]], [{"kind": long_known[0]}], 123456)
+            for shape in shapes:
+                with self.subTest(key=key, shape=shape):
+                    inner = {key: shape, "access": "sk-fake-access-0123456789"}
+                    signin = {top: inner} if top else inner
+                    got = record.secret_values(signin, record.NOT_SECRET[name])
+                    want = record.secret_values(signin)
+                    self.assertEqual(got, want)
+            for label in known + [known, [], known[:1]]:
+                with self.subTest(key=key, label=label):
+                    inner = {key: label, "access": "sk-fake-access-0123456789"}
+                    signin = {top: inner} if top else inner
+                    self.assertEqual(record.secret_values(signin, record.NOT_SECRET[name]),
+                                     ["sk-fake-access-0123456789"])
+            # In a list, a known word is left out and its neighbour is not.
+            inner = {key: [long_known[0], "secretpassword", token]}
+            signin = {top: inner} if top else inner
+            self.assertEqual(sorted(record.secret_values(signin, record.NOT_SECRET[name])),
+                             sorted(["secretpassword", token]))
+
+    def test_a_session_showing_a_credential_kept_under_a_label_field_keeps_no_copy_of_it(self):
+        original = sessions.run_session
+        for provider, signin, token in (
+                ("codex", dict(self.CODEX, auth_mode={"access_token": "sk-fake-nested-0123456789"}),
+                 "sk-fake-nested-0123456789"),
+                ("codex", dict(self.CODEX, auth_mode="sk-fake-nested-0123456789"),
+                 "sk-fake-nested-0123456789"),
+                ("codex", dict(self.CODEX, auth_mode="secretpassword"), "secretpassword"),
+                ("claude", {"claudeAiOauth": dict(self.CLAUDE["claudeAiOauth"],
+                                                  scopes=["user:inference", "secretpassword"])},
+                 "secretpassword"),
+                ("claude", {"claudeAiOauth": dict(self.CLAUDE["claudeAiOauth"],
+                                                  subscriptionType="secretpassword")},
+                 "secretpassword"),
+                ("claude", {"claudeAiOauth": dict(self.CLAUDE["claudeAiOauth"],
+                                                  subscriptionType="sk-fake-nested-0123456789")},
+                 "sk-fake-nested-0123456789")):
+            with self.subTest(provider=provider, signin=signin):
+                h = SessionHarness(self, provider=provider)
+                real_parse = getattr(record, f"parse_{provider}")
+
+                def parse(messages, real_parse=real_parse, token=token):
+                    out = real_parse(messages)
+                    for action in out["actions"]:
+                        action["output"] = f"the provider printed {token} here"
+                    return out
+
+                def with_signin(**kw):
+                    return original(**dict(kw, signin_bytes=json.dumps(signin).encode()))
+                with mock.patch.object(record, f"parse_{provider}", parse), \
+                        mock.patch.object(sessions, "run_session", with_signin):
+                    out = h.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertIn("sign-in value", out["reason"])
+                self.assertNotIn(token, json.dumps(out))
+                self.assertNotIn(token, json.dumps(h.results))
+
+    def test_a_session_showing_a_label_is_scored_and_one_showing_a_token_is_not(self):
+        original = sessions.run_session
+        for provider, signin, label in (("codex", self.CODEX, "chatgpt"),
+                                        ("claude", self.CLAUDE, "enterprise")):
+            for shown, expected in ((label, "scored"), ("ab12cd34" if provider == "codex"
+                                                        else "1796866052000", "invalid")):
+                with self.subTest(provider=provider, shown=shown):
+                    h = SessionHarness(self, provider=provider)
+                    real_parse = getattr(record, f"parse_{provider}")
+
+                    def parse(messages, real_parse=real_parse, shown=shown):
+                        out = real_parse(messages)
+                        for action in out["actions"]:
+                            action["output"] = f"the list holds {shown} here"
+                        return out
+
+                    def with_signin(**kw):
+                        return original(**dict(kw, signin_bytes=json.dumps(signin).encode()))
+                    with mock.patch.object(record, f"parse_{provider}", parse), \
+                            mock.patch.object(sessions, "run_session", with_signin):
+                        out = h.run()
+                    if expected == "scored":
+                        self.assertIn(out["result"], ("pass", "fail"))
+                        self.assertIn(label, json.dumps(out["record"]))
+                    else:
+                        self.assertEqual(out["result"], "invalid")
+                        self.assertIn("sign-in value", out["reason"])
+                        self.assertNotIn(shown, json.dumps(out["record"]))
 
 
 if __name__ == "__main__":

@@ -97,6 +97,8 @@ INVALID_SIGNIN_FILE = ("the host's sign-in file is not JSON holding a sign-in va
                        "it was not sent and no session was started")
 INVALID_REFRESHED = ("sign-in refreshed inside the container; what the provider printed "
                      "was not kept")
+INVALID_PERMISSION = ("a tool call was refused for want of a permission nobody in the "
+                      "container could grant")
 INVALID_INTERNAL ="the tool itself failed while running or scoring the session"
 INVALID_INTERRUPTED = ("the tool was interrupted after the task had been sent to the "
                        "provider; the session is not scored and is not run again")
@@ -814,6 +816,11 @@ def run_claude(runner, name, prompt, expected, task_going=_nothing):
     argv = ["docker", *_user_exec(name, "claude", "-p", "--input-format", "stream-json",
                                   "--output-format", "stream-json", "--verbose",
                                   "--include-hook-events",
+                                  # Nobody is in the container to grant a permission,
+                                  # so without this every write is refused (seen at the
+                                  # trial of 2026-12-17). The container is the boundary;
+                                  # the project's hooks still run and are still counted.
+                                  "--permission-mode", "bypassPermissions",
                                   "--disallowedTools", *WEB_TOOLS,
                                   workdir="/work", interactive=True)]
     proc = runner.spawn(argv)
@@ -978,8 +985,12 @@ def run_codex(runner, name, prompt, expected, task_going=_nothing):
         evidence = {"confirmed": True, "hooks": sorted(expected)}
         deadline = runner.clock() + SESSION_TIMEOUT
         try:
+            # The provider's own sandbox cannot be built in a container with every
+            # capability dropped (seen at the trial of 2026-12-17: every command
+            # ended in a namespace error), so it is off; the container is the
+            # boundary. Nobody is there to approve anything, so nothing asks.
             thread = request("thread", "thread/start", {"cwd": "/work", "approvalPolicy": "never",
-                                                        "sandbox": "workspace-write"})
+                                                        "sandbox": "danger-full-access"})
             thread_id = (thread.get("thread") or {}).get("id")
             if not isinstance(thread_id, str) or not thread_id:
                 raise SessionInvalid("thread/start gave no thread id")
@@ -1058,7 +1069,7 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
 
     try:
         signin = _json_or_none(signin_bytes)
-        secrets = record.secret_values(signin)
+        secrets = record.secret_values(signin, record.NOT_SECRET.get(provider, ()))
         try:
             if not isinstance(signin, dict) or not secrets:
                 # With no values to redact, nothing a provider printed could be
@@ -1166,6 +1177,10 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 raise SessionInvalid("usage limit reached")
             if hits:
                 raise SessionInvalid("a sign-in value appeared in the record and was redacted")
+            if parsed_record.get("permission_refused"):
+                # The session was stopped by how it was launched, so what it then
+                # did or did not do says nothing about the rule.
+                raise SessionInvalid(INVALID_PERMISSION)
             if parsed_record.get("failed"):
                 raise SessionInvalid("the provider's turn ended in an error")
             if not parsed_record["complete"]:

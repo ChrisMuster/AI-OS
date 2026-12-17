@@ -33,6 +33,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 import probes
@@ -231,6 +232,13 @@ def make_copy(root, sha, probe, run_id, session_id, *, base=None, run=subprocess
         raise
 
 
+# Seconds waited before each further try of a git call that writes the copy's
+# objects; after the last one the failure stands. ``_pause`` is a name of its own so
+# a test can wait for nothing.
+RETRY_PAUSES = (1, 2, 4)
+_pause = time.sleep
+
+
 def _fill_copy(root, sha, probe, run_id, session_id, sdir, copy, run, set_hooks):
     # The folders above are tested again directly before every single step that
     # reads or writes under them: each file and folder made, each archive member
@@ -277,10 +285,25 @@ def _fill_copy(root, sha, probe, run_id, session_id, sdir, copy, run, set_hooks)
             _no_link_on_path(copy, f"{folder}/LOG.md" if folder != "." else "LOG.md")
             check()
             _write_text(log, header_log(folder))
+    def patient(argv):
+        # Seen at the trial of 2026-12-17: `add` failed with "unable to write file
+        # .git/objects/...: Permission denied" in two copies of six, and worked in
+        # the others. Supposed, not measured: another program on the host (a virus
+        # scanner, the search indexer) held the new file for a moment. The two calls
+        # that write the repository's objects are tried again after a pause. Both are safe to repeat: `add` stages what is not yet
+        # staged, and a commit that failed made no commit.
+        for wait in (*RETRY_PAUSES, None):
+            try:
+                return git(argv)
+            except CopyError:
+                if wait is None:
+                    raise
+                _pause(wait)
+
     git(["init", "-q", f"--template={(scratch / 'empty-template').as_posix()}", str(copy)])
-    git(["-C", str(copy), "add", "-A"])
-    git(["-C", str(copy), "-c", f"user.name={SEED_NAME}", "-c", f"user.email={SEED_EMAIL}",
-         "commit", "-q", "--no-verify", "-m", "Probe seed"])
+    patient(["-C", str(copy), "add", "-A"])
+    patient(["-C", str(copy), "-c", f"user.name={SEED_NAME}", "-c", f"user.email={SEED_EMAIL}",
+             "commit", "-q", "--no-verify", "-m", "Probe seed"])
     check()
     (set_hooks or set_hooks_path)(copy, scratch, run)
     check()
