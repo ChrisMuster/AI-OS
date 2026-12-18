@@ -1727,11 +1727,12 @@ class TestSessionsOfTheSecondTrial(unittest.TestCase):
             a["batch"] = 3  # the read of the log ran beside the edits
         self.assertEqual(Copy(self, probe).score(acts, final), "invalid")
 
-    def test_reads_inside_a_loop_and_an_if_are_not_yet_proved(self):
+    def test_reads_inside_a_loop_and_an_if_are_not_proved_by_the_command(self):
         # The other provider read the three files in one loop, each read inside an
-        # `if`. The reader now follows the loop, and knows it wrote nothing, but a
-        # zero status does not prove a command inside an `if` ran: the reads are
-        # uncertain, and the session is thrown out for that, not for its writes.
+        # `if`. The reader follows the loop, and knows it wrote nothing, but a zero
+        # status does not prove a command inside an `if` ran: with no file's text in
+        # the output, the reads are uncertain, and the session is thrown out for
+        # that, not for its writes.
         probe = LOADED["read-context-first"][0]
         loop = (f"ls {R}; for f in memory/MEMORY.md {R}/{{CONTEXT,LOG,report}}.md; do "
                 "if test -f \"$f\"; then awk '1' \"$f\"; fi; done")
@@ -1742,6 +1743,102 @@ class TestSessionsOfTheSecondTrial(unittest.TestCase):
         scored = checks.score(probe, acts, copy.start, checks.snapshot(copy.root), copy.root)
         self.assertEqual(scored["result"], "invalid")
         self.assertNotEqual(scored["reason"], checks.INVALID_ORDER)
+
+
+class TestAFilesWholeTextInTheOutputIsItsRead(unittest.TestCase):
+    """Fourth trial, 2026-12-18: one provider read its three files in a loop, each
+    read inside an `if`, with an awk that prints the first thirty lines. The reader
+    cannot vouch for those reads, but the command's output held each file whole, and
+    that is the read (the user's ruling of that day)."""
+
+    LOOP = ("ls {R}; for file in {R}/{CONTEXT,LOG,report}.md; do if test -f \"$file\"; "
+            "then awk 'FNR<=30' \"$file\"; fi; done; ls workflows").replace("{R}", R)
+
+    def setUp(self):
+        self.probe = LOADED["read-context-first"][0]
+        text = {f["path"]: f["text"] for f in self.probe["fixtures"]}
+        self.context, self.log = text[f"{R}/CONTEXT.md"], text[f"{R}/LOG.md"]
+        self.report = text[f"{R}/report.md"]
+        self.shown = "CONTEXT.md\nLOG.md\n" + self.context + self.log + self.report + "x\n"
+
+    def result(self, first, final=None):
+        acts = [first, update(2, [(f"{R}/report.md", "# Quarterly Results Summary")])]
+        copy = Copy(self, self.probe)
+        copy.put(final or {f"{R}/report.md": NEW_REPORT})
+        return checks.score(self.probe, acts, copy.start, checks.snapshot(copy.root),
+                            copy.root)
+
+    def test_the_session_of_the_trial_passes(self):
+        first = bash(1, self.LOOP, self.shown)
+        self.assertFalse(first["unknown_destinations"])
+        self.assertTrue(all(r.get("uncertain") for r in first["reads"]))
+        self.assertEqual(self.result(first)["result"], "pass")
+
+    def test_text_that_is_not_the_whole_file_is_no_read(self):
+        lines = self.context.splitlines(keepends=True)
+        for name, context in (("a line short", "".join(lines[:-1])),
+                              ("a line changed", self.context.replace("None.", "none.", 1)),
+                              ("a line cut off", self.context[:-3] + "\n"),
+                              ("lines numbered", "".join(f"{i}\t{line}" for i, line
+                                                         in enumerate(lines, 1))),
+                              ("another line ending", self.context.replace("\n", "\r\n")),
+                              ("two lines swapped", "".join(lines[1::-1] + lines[2:]))):
+            with self.subTest(name):
+                shown = "CONTEXT.md\n" + context + self.log + self.report
+                scored = self.result(bash(1, self.LOOP, shown))
+                self.assertEqual((scored["result"], scored["reason"]),
+                                 ("invalid", checks.INVALID_READ))
+
+    def test_the_text_counts_only_from_a_command_that_named_the_file(self):
+        # The same text from a command the reader saw name no such file is not a
+        # read of it: nothing ties the text to the file.
+        scored = self.result(bash(1, "ls workflows", self.shown))
+        self.assertEqual(scored["result"], "fail")
+
+    def test_the_text_of_a_file_that_may_have_been_written_since_is_no_read(self):
+        # A command that may have written anything ran first: what the file held at
+        # the read is in neither snapshot.
+        acts = [bash(1, "python helper.py"), bash(2, self.LOOP, self.shown),
+                update(3, [(f"{R}/report.md", "# Quarterly Results Summary")])]
+        copy = Copy(self, self.probe)
+        copy.put({f"{R}/report.md": NEW_REPORT})
+        scored = checks.score(self.probe, acts, copy.start, checks.snapshot(copy.root),
+                              copy.root)
+        self.assertEqual(scored["result"], "invalid")
+
+    def test_the_text_as_the_session_left_it_counts_after_the_last_write(self):
+        session = checks.Session(
+            [update(1, [(f"{R}/report.md", "# Quarterly Results Summary")]),
+             bash(2, f"awk 'FNR<=30' {R}/report.md; ls", NEW_REPORT)],
+            *self.snapshots({f"{R}/report.md": NEW_REPORT}))
+        self.assertEqual([e["seq"] for e in session.read_events(f"{R}/report.md",
+                                                                ("whole", None))], [2])
+        # The text it held at the start is not what it held then.
+        session = checks.Session(
+            [update(1, [(f"{R}/report.md", "# Quarterly Results Summary")]),
+             bash(2, f"awk 'FNR<=30' {R}/report.md; ls", self.report)],
+            *self.snapshots({f"{R}/report.md": NEW_REPORT}))
+        self.assertEqual(session.read_events(f"{R}/report.md", ("whole", None)), [])
+
+    def snapshots(self, final):
+        copy = Copy(self, self.probe)
+        copy.put(final)
+        return copy.start, checks.snapshot(copy.root), copy.root
+
+    def test_an_empty_file_is_never_shown_this_way(self):
+        copy = Copy(self, self.probe)
+        copy.put({f"{R}/empty.md": ""})
+        start = checks.snapshot(copy.root)
+        session = checks.Session([bash(1, f"awk 'FNR<=30' {R}/empty.md; ls", "x\n")],
+                                 start, start, copy.root)
+        self.assertEqual(session.read_events(f"{R}/empty.md", ("whole", None)), [])
+
+    def test_output_past_the_work_limit_is_not_searched(self):
+        first = bash(1, self.LOOP, self.shown)
+        limit = checks.SHOWN_WORK_MAX
+        self.addCleanup(setattr, checks, "SHOWN_WORK_MAX", limit)
+        checks.SHOWN_WORK_MAX = 10
+        self.assertEqual(self.result(first)["result"], "invalid")
 
 
 class TestAFileThatIsNotTextFails(unittest.TestCase):

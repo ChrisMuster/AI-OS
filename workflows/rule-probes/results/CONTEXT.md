@@ -1,6 +1,6 @@
 # Rule Probes Results
 
-**Last modified:** 2026-12-17
+**Last modified:** 2026-12-18
 
 ## Purpose
 Where the rule-probes tool keeps its results. Results quote project files and session output, so everything here except this `CONTEXT.md` is ignored by git and stays on the local machine.
@@ -29,7 +29,7 @@ N/A. This is a store; the tool writes into it.
 - A session whose result cannot be written leaves no file here. The run stops, that session's copy is kept in the copy store (the system's temporary folder, under `book-dragon-probes/<run-id>/<session-id>`) with a file named `result-not-written` in it, and resume refuses until the user has looked at that folder and deleted it. After that, resume runs the session again.
 - A session that never reached the point of writing a result (the host process was killed) also leaves no file here; resume runs it again.
 - Results are never pruned; old runs stay until removed by hand.
-- A run left unfinished under an earlier scorer version cannot be resumed: resume refuses it, so one run never mixes verdicts reached in two ways. Its results stay here and stay readable. The version was raised to "2" on 2026-12-17, so every unfinished run made before then is in this state; a result file made before then has no `permission_signs`.
+- A run left unfinished under an earlier scorer version cannot be resumed: resume refuses it, so one run never mixes verdicts reached in two ways. Its results stay here and stay readable. The version was raised to "2" on 2026-12-17 and to "3" on 2026-12-18, so every unfinished run made before the later day is in this state; a result file made before the earlier one has no `permission_signs`.
 - If this folder, or a folder above it inside the project, is a link or a junction, the tool refuses the run and writes nothing here.
 
 ## Revision History
@@ -37,3 +37,4 @@ N/A. This is a store; the tool writes into it.
 - 2026-12-10 - Cross-review round 17 (R17-3): Known Issues corrected to say what happens when a session's result cannot be written (the copy is kept and marked, and resume refuses until the user deletes it), apart from a session that never reached that point.
 - 2026-12-11 - Cross-review round 18 (R18-1): Known Issues gains the refusal of a run when this folder is, or lies under, a link.
 - 2026-12-17 - Third trial repairs: a session's result gains `permission_signs`, and Known Issues say that a run left unfinished under an earlier scorer version is not resumed (cross-review round 57, R57-1).
+- 2026-12-18 - Fourth trial repairs: Known Issues name the scorer version "3", under which runs left unfinished before that day are not resumed.

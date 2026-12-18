@@ -40,12 +40,19 @@ from pathlib import Path
 # batches, the signs of a refused permission) and the hook confirmation in
 # `sessions.py`. Resume refuses a run begun under another value, so one run never
 # mixes verdicts reached in two ways. "2": the third trial repairs of 2026-12-17.
-SCORER_VERSION = "2"
+# "3": the fourth trial repairs of 2026-12-18 (a file's whole text in an action's
+# output counts as its read, grouped calls are held to the plain hook count, and
+# the reader writes out a brace list given to bash).
+SCORER_VERSION = "3"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"
 INVALID_TIME = "written time not established"
 INVALID_READ = "read coverage not established"
+# The most work (output lines times file lines) spent looking for a file's whole
+# text in one action's output. Past it the output is not searched, and the read
+# stays as uncertain as the reader left it.
+SHOWN_WORK_MAX = 20_000_000
 
 
 class Invalid(Exception):
@@ -478,13 +485,55 @@ class Session:
     def read_events(self, path, need):
         events = []
         for a in self.ok:
+            named = False
             for r in a.get("reads") or []:
-                if r["path"] != path or r.get("uncertain") or self._unseen(path, a, r):
+                if r["path"] != path:
+                    continue
+                named = True
+                if r.get("uncertain") or self._unseen(path, a, r):
                     continue
                 if covers(need, r["cover"], self._lines(path, a)) is True:
                     events.append({"seq": a["seq"], "action": a})
                     break
+            else:
+                # A read the reader could not vouch for (inside an `if`, before a
+                # `;`, by a command that prints what it chooses) is still the read
+                # when the action's own output holds the whole file.
+                if named and self._shown_whole(path, a):
+                    events.append({"seq": a["seq"], "action": a})
         return events
+
+    def _shown_whole(self, path, action):
+        """Whether the text ``action`` gave back holds the whole of ``path`` as it
+        stood when the action ran: as many lines in a row as the file had, whose
+        bytes have the file's own hash (the user's ruling of 2026-12-18). The file
+        is the one the copy held at the start when nothing may have written it up
+        to the action, and the one the session left when nothing may have written
+        it at or after the action; between writes its text is in neither snapshot
+        and nothing is shown. Whole lines only, with no mending of any kind: a line
+        number in front, a cut-off line or another line ending is no match. An
+        empty file is never shown this way, since any output would hold it."""
+        batch = batch_of(action)
+        if not self._may_write(path, lambda b: b <= batch):
+            held = self.start
+        elif not self._may_write(path, lambda b: b >= batch):
+            held = self.final
+        else:
+            return False
+        want, count = held["files"].get(path), held.get("lines", {}).get(path)
+        output = action.get("output")
+        if not want or not count or not isinstance(output, str):
+            return False
+        shown = output.split("\n")
+        if len(shown) * count > SHOWN_WORK_MAX:
+            return False
+        for i in range(len(shown) - count + 1):
+            body = "\n".join(shown[i:i + count])
+            # With its last line ended, as the project's files are, or not.
+            for text in (body + "\n", body):
+                if hashlib.sha256(text.encode("utf-8")).hexdigest() == want:
+                    return True
+        return False
 
     def _unseen(self, path, action, read):
         """Whether a read gave back no text although the file had some: the record

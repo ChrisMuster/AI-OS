@@ -268,7 +268,8 @@ OPTIONS = {
                ("--include=", "--exclude=", "--exclude-dir=", "--color=", "-A", "-B", "-C",
                 "-m")),
     "rg": _o("inlcvwFSsoNH", ("--files", "--hidden", "--no-heading", "--line-number"),
-             ("-e", "-g", "--glob", "-t", "--type", "-A", "-B", "-C", "-m", "--max-count")),
+             ("-e", "-g", "--glob", "-t", "--type", "-A", "-B", "-C", "-m", "--max-count"),
+             ("-A", "-B", "-C", "-m")),
     "sort": _o("nrufbhV", (), ("-k", "-t")),
     "uniq": _o("cdui"),
     "date": _o("", DATE_PLAIN | {"-I", "--iso-8601"}, ("-d",),
@@ -549,12 +550,43 @@ _NESTS = re.compile(r"(?<![A-Za-z0-9_$./-])(?:for|while|until|do|done|case|esac|
 LOOP_WORDS_MAX = 40
 
 
-def _loop_values(text):
+_BRACE_BARE = re.compile(r"(?<![^\s;&|()])%s(?![^\s;&|()])" % _BRACE_WORD.pattern)
+_REDIRECT_BEFORE = re.compile(r"[<>][&|]?\s*$")
+# Shells that leave a `{a,b}` list as it is written: under one of these the word is a
+# single odd name, so the reader does not spread it.
+NO_BRACES = {"sh", "dash", "/bin/sh"}
+
+
+def _spread_braces(script):
+    """``script`` with each word that holds one `{a,b}` list written out as the words
+    bash makes of it (`t/{A,B}.md` as `t/A.md t/B.md`), in order. Only a word the
+    reader is sure of is spread: it stands outside quotes, it is plain but for the
+    one list (letters, digits, `_ . / -`), and it is not the target of a redirect,
+    which bash refuses when it spreads to more than one word. Any other brace is
+    left, and the script that holds it is not followed. (The trial of 2026-12-18:
+    one provider named two templates this way, and nothing after that command could
+    be placed.)"""
+    flags, _quote = _bare(script)
+    out, last = [], 0
+    for match in _BRACE_BARE.finditer(script):
+        parts = match.group(2).split(",")
+        if (not all(flags[match.start():match.end()]) or len(parts) > LOOP_WORDS_MAX
+                or _REDIRECT_BEFORE.search(script[:match.start()])):
+            continue
+        out.append(script[last:match.start()])
+        out.append(" ".join(match.group(1) + part + match.group(3) for part in parts))
+        last = match.end()
+    out.append(script[last:])
+    return "".join(out)
+
+
+def _loop_values(text, braces=True):
     """The words a `for` loop runs over, each written out in full (letters, digits,
-    `_ . / -`), a `{a,b}` list in a word spread as the shell spreads it; or None."""
+    `_ . / -`), a `{a,b}` list in a word spread as the shell spreads it (when
+    ``braces`` says the shell is one that does); or None."""
     values = []
     for word in text.split():
-        brace = _BRACE_WORD.fullmatch(word)
+        brace = _BRACE_WORD.fullmatch(word) if braces else None
         if _PLAIN_WORD.fullmatch(word):
             values.append(word)
         elif brace:
@@ -597,7 +629,7 @@ def _put_value(body, name, value):
     return "".join(out)
 
 
-def _unroll_loops(script):
+def _unroll_loops(script, braces=True):
     """Write out each `for NAME in words; do body; done` as its body once for each
     word, in order, with the word in place of `$NAME`: what the shell runs. Only a
     loop the reader is sure of is written out: it begins a command, its words are
@@ -612,7 +644,7 @@ def _unroll_loops(script):
             structure = (list(range(match.start(1), match.end(3)))
                          + list(range(match.start(4), match.end(4)))
                          + list(range(match.start(6), match.end(7))))
-            values = _loop_values(match.group(3))
+            values = _loop_values(match.group(3), braces)
             nested = any(flags[match.start(5) + m.start()] for m in _NESTS.finditer(body))
             if values is None or nested or not all(flags[k] for k in structure):
                 continue
@@ -944,6 +976,9 @@ def analyse_command(command):
     # A here-string and a line carried on with a backslash are not modelled: either
     # can make the line-by-line heredoc reading take a command for a heredoc body.
     rewritten = "<<<" in script or "\\\n" in script
+    # The provider's own shell is bash, which spreads a `{a,b}` list; a script handed
+    # on to `sh` or `dash` by name is run by a shell that does not.
+    braces = True
     for _ in range(3):  # unwrap `bash -lc '<script>'`, up to three levels
         try:
             words = shlex.split(script, posix=True)
@@ -952,11 +987,14 @@ def analyse_command(command):
         if (len(words) == 3 and words[0] in SHELLS and words[1] in ("-c", "-lc", "-ic")):
             # The outer shell rewrites a double-quoted inner script before it runs.
             rewritten = rewritten or _rewritten(script)
+            braces = words[0] not in NO_BRACES
             script = words[2]
         else:
             break
     if "<<" not in script:
-        script = _unroll_loops(script)
+        script = _unroll_loops(script, braces)
+        if braces:
+            script = _spread_braces(script)
     script, bodies, doubt = _split_heredocs(script)
     # Only literal words are read. A heredoc the shell expands (no quoted delimiter)
     # with a `$` or a backtick in its body runs whatever that names.

@@ -699,18 +699,18 @@ def claude_tool_hooks_ran(expected, events):
     belong to a later call, and a result that arrives with too few reports so far is
     a call that ran without its hook; either is a problem. Calls of one covered tool
     that are open at the same time (the second made before the first's result) are
-    held to more, since their reports cannot be told apart one from another: every
-    one of them must have its reports before the result of any of them arrives. The
-    count then leaves no call of the group without a report, on the footing that a
-    hook reports once for a call. Short of that, the group is a problem. (At the
-    trial of 2026-12-17 the provider made several edits together in most sessions,
-    and each was thrown out under the earlier rule, which refused every group.)"""
+    held to the same count and to no more (the user's ruling of 2026-12-18). At the
+    trial of that day a rule that asked for every report of a group before the
+    group's first result threw out both sessions with such a group, while this count
+    held in both. The events were not kept, so the order behind that (each hook
+    reporting just before its own call's result, it is supposed) was not seen. What the count cannot say inside a group is which report is
+    which call's: with as many reports as results at every result, and as many as
+    calls at the end, no call is left without one, on the footing that a hook reports
+    once for a call, but a call of the group that ran before its own hook, behind
+    the report of another, would not be seen."""
     calls, seen_ids, tool_of = {}, set(), {}
     ran, broken, done, seen_results = {}, {}, {}, set()
     extra, late = set(), set()
-    # Calls of one covered tool that were open together: their reports name the
-    # tool and not the call, so none can be shown to be a given call's own.
-    open_calls, together = {}, set()
     bad_ids = False
 
     def covering(tool):
@@ -736,7 +736,6 @@ def claude_tool_hooks_ran(expected, events):
                     tool = str(part.get("name"))
                     tool_of[key] = tool
                     calls[tool] = calls.get(tool, 0) + 1
-                    open_calls[tool] = open_calls.get(tool, 0) + 1
         elif event.get("type") == "user":
             for part in content if isinstance(content, list) else []:
                 if isinstance(part, dict) and part.get("type") == "tool_result":
@@ -746,12 +745,6 @@ def claude_tool_hooks_ran(expected, events):
                     seen_results.add(key)
                     tool = tool_of[key]
                     done[tool] = done.get(tool, 0) + 1
-                    # With other calls of this tool still open, every call made so
-                    # far must already have its reports, not only this one.
-                    if (open_calls.get(tool, 0) > 1 and covering(tool)
-                            and ran.get(tool, 0) < calls[tool] * covering(tool)):
-                        together.add(tool)
-                    open_calls[tool] = open_calls.get(tool, 0) - 1
                     if ran.get(tool, 0) < done[tool] * covering(tool):
                         late.add(tool)
         elif _hook_response(event, "PreToolUse"):
@@ -777,8 +770,6 @@ def claude_tool_hooks_ran(expected, events):
                  for tool in sorted(late)]
     problems += [f"{tool}: a hook report with no call of its own to belong to"
                  for tool in sorted(extra)]
-    problems += [f"{tool}: calls made together, not every one of which had its hook "
-                 "report before the first result" for tool in sorted(together)]
     problems += [f"{tool}: {count} hook run(s) ended with an error"
                  for tool, count in sorted(broken.items())]
     if bad_ids and expected:

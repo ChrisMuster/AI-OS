@@ -594,7 +594,11 @@ class TestCommandReader(unittest.TestCase):
                  "date +\"%Y-%m-%dT%H:%M:%S%:z\"", "cat > a.md <<'EOF'\n$(python make.py)\nEOF",
                  "cat > a.md <<EOF\nplain text\nEOF", "bash -lc 'cat a.md'",
                  "bash -lc 'sed -n \"1,5p\" a.md'"]
-        unknown = ["cp tmp/* w", "cp tmp/a?.md w", "cp tmp/[ab].md w", "cp tmp/{a,b}.md w",
+        unknown = ["cp tmp/* w", "cp tmp/a?.md w", "cp tmp/[ab].md w",
+                   # A brace the reader does not spread: a range, two lists in one
+                   # word, a list inside a list, a list of one, one beside a variable.
+                   "cp tmp/{1..3}.md w", "cp tmp/{a,b}{c,d}.md w", "cp tmp/{a,{b,c}}.md w",
+                   "cp tmp/{a}.md w", "cat $D/{a,b}.md",
                    "cat ~/a.md", "cat $FILE", "cat \"$FILE\"", "ls w/*",
                    "cat > a.md <<EOF\n$(python make.py)\nEOF",
                    "cat > a.md <<EOF\n`python make.py`\nEOF",
@@ -3414,10 +3418,12 @@ class TestToolHooksConfirmedOnEachCall(unittest.TestCase):
         events = [tool_call("a", "Bash"), tool_result("a"), tool_hook("Bash")]
         self.assertTrue(self.problems(events))
 
-    def test_calls_of_one_covered_tool_made_together_need_every_report_first(self):
-        # Second trial, 2026-12-17: the provider made several edits together in most
-        # sessions. A report names the tool and not the call, so a group is confirmed
-        # only when every call in it has a report before any of their results.
+    def test_calls_of_one_covered_tool_made_together_are_held_to_the_count(self):
+        # Fourth trial, 2026-12-18: two sessions with edits made together failed the
+        # rule that asked for every report before the group's first result, while
+        # the plain count held. The events were not kept; the order below (a report,
+        # then its result) is supposed. A group is held to the count every call is
+        # held to: as many reports as results at each result (the user's ruling).
         both = {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "a", "name": "Bash", "input": {}},
             {"type": "tool_use", "id": "b", "name": "Bash", "input": {}}]}}
@@ -3427,20 +3433,24 @@ class TestToolHooksConfirmedOnEachCall(unittest.TestCase):
                       tool_hook("Bash"), tool_result("a"), tool_result("b")],
                      [tool_call("a", "Bash"), tool_call("b", "Bash"), tool_call("c", "Bash"),
                       tool_hook("Bash"), tool_hook("Bash"), tool_hook("Bash"),
-                      tool_result("c"), tool_result("a"), tool_result("b")])
+                      tool_result("c"), tool_result("a"), tool_result("b")],
+                     # The order supposed from the trial: report, result, report, result.
+                     [both, tool_hook("Bash"), tool_result("a"), tool_hook("Bash"),
+                      tool_result("b")],
+                     [tool_call("a", "Bash"), tool_call("b", "Bash"), tool_call("c", "Bash"),
+                      tool_hook("Bash"), tool_hook("Bash"), tool_result("a"),
+                      tool_hook("Bash"), tool_result("b"), tool_result("c")])
         for events in confirmed:
             self.assertEqual(self.problems(events), [])
-        # One report, then a result, then the other report: the first result came
-        # while a call of the group had no report yet.
-        short = ([both, tool_hook("Bash"), tool_result("a"), tool_hook("Bash"),
-                  tool_result("b")],
-                 [tool_call("a", "Bash"), tool_call("b", "Bash"), tool_call("c", "Bash"),
-                  tool_hook("Bash"), tool_hook("Bash"), tool_result("a"),
-                  tool_hook("Bash"), tool_result("b"), tool_result("c")])
-        for events in short:
-            found = self.problems(events)
-            self.assertEqual(len(found), 1)
-            self.assertIn("together", found[0])
+        # A result of the group with fewer reports so far than results: a call ran
+        # without its hook, made up for afterwards or not.
+        late = ([both, tool_hook("Bash"), tool_result("a"), tool_result("b"),
+                 tool_hook("Bash")],
+                [both, tool_result("a"), tool_hook("Bash"), tool_hook("Bash"),
+                 tool_result("b")])
+        for events in late:
+            self.assertTrue(any("before its hook report" in p
+                                for p in self.problems(events)))
         # A report too many for the group is still a report with no call of its own.
         extra = [both, tool_hook("Bash"), tool_hook("Bash"), tool_hook("Bash"),
                  tool_result("a"), tool_result("b")]
@@ -4692,9 +4702,11 @@ class TestRun(unittest.TestCase):
     def test_resume_refusals(self):
         # "1" is the value every run made before the third trial repairs carries
         # (cross-review round 57): such a run, left unfinished, is not resumed.
-        self.assertNotEqual(checks.SCORER_VERSION, "1")
+        # "2" is the value of the runs made before the fourth trial repairs.
+        self.assertNotIn(checks.SCORER_VERSION, ("1", "2"))
         for field, value, name in (("scorer_version", "0", "scorer version"),
                                    ("scorer_version", "1", "scorer version"),
+                                   ("scorer_version", "2", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")
@@ -5131,6 +5143,74 @@ class TestAwkIsReadByItsProgram(unittest.TestCase):
         out = record.analyse_command("awk 1 a.md > out.md")
         self.assertEqual([w["path"] for w in out["writes"]], ["out.md"])
         self.assertFalse(out.get("unknown_command"))
+
+
+class TestABraceListIsWrittenOut(unittest.TestCase):
+    """Fourth trial, 2026-12-18: one provider named two templates as
+    `templates/{CONTEXT,LOG}.md.template` and gave `rg` its count in the same word
+    (`-A5`). Neither was a form the reader knew, so nothing after could be placed."""
+
+    def test_the_commands_of_the_trial_are_known(self):
+        first = ("/bin/bash -lc \"date -Iseconds; rg '\"'^'\"' LOG.md workflows/LOG.md "
+                 "templates/{CONTEXT,LOG}.md.template; rg '\"'^'\"' workflows/CONTEXT.md | "
+                 "cut -c1-105; rg 'Last updated|\"'^## Workflows|''^## Skills'\"' README.md\"")
+        out = record.analyse_command(first)
+        self.assertFalse(out.get("unknown_command"))
+        paths = {r["path"] for r in out["reads"]}
+        self.assertLessEqual({"templates/CONTEXT.md.template", "templates/LOG.md.template"},
+                             paths)
+        self.assertNotIn("templates/{CONTEXT,LOG}.md.template", paths)
+        second = ("/bin/bash -lc \"rg -A5 '\"'^## Workflows'\"' README.md; "
+                  "rg '\"'^- 2026-12-10'\"' workflows/CONTEXT.md; ls memory\"")
+        self.assertFalse(record.analyse_command(second).get("unknown_command"))
+
+    def test_a_list_in_a_plain_word_is_spread_in_order(self):
+        out = record.analyse_command("cp tmp/{a,b}.md w")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual([(w["path"], w["copy_source"]) for w in out["writes"]],
+                         [("w", "tmp/a.md"), ("w", "tmp/b.md")])
+        out = record.analyse_command("touch w/{CONTEXT,LOG}.md")
+        self.assertEqual([w["path"] for w in out["writes"]], ["w/CONTEXT.md", "w/LOG.md"])
+        self.assertEqual(record._spread_braces("ls {a,b} x{1,2,3}y ; cat q"),
+                         "ls a b x1y x2y x3y ; cat q")
+
+    def test_a_list_the_reader_is_not_sure_of_is_left(self):
+        for script in ("cat 'a{b,c}'", "cat \"a{b,c}\"", "cat a\\{b,c}", "cat a{b,c}'d'",
+                       "cat $x{b,c}", "cat a{b,c}{d,e}", "cat a{b,{c,d}}", "cat a{1..3}",
+                       "cat a{b}", "cat a{b,}", "cat a{,b}", "cat a{b,c*}",
+                       # The target of a redirect: bash refuses more than one word.
+                       "ls > a{b,c}", "ls >a{b,c}", "ls 2> a{b,c}", "ls >> a{b,c}",
+                       "ls >& a{b,c}", "cat < a{b,c}", "ls >| a{b,c}", "ls &> a{b,c}"):
+            with self.subTest(script):
+                self.assertEqual(record._spread_braces(script), script)
+        for command in ("ls > a{b,c}", "cat a{b,c}{d,e}", "cat a{1..3}", "cat $x{b,c}"):
+            with self.subTest(command):
+                self.assertTrue(record.analyse_command(command).get("unknown_command"))
+        # Inside quotes the braces are text, and the one odd name is what is read.
+        out = record.analyse_command("cat 'a{b,c}'")
+        self.assertEqual([r["path"] for r in out["reads"]], ["a{b,c}"])
+
+    def test_a_shell_that_does_not_spread_is_not_spread_for(self):
+        for shell in ("sh", "dash", "/bin/sh"):
+            with self.subTest(shell):
+                out = record.analyse_command(f"{shell} -c 'touch w/{{a,b}}.md'")
+                self.assertTrue(out.get("unknown_command"))
+                self.assertEqual([w["path"] for w in out["writes"]], ["w/{a,b}.md"])
+                out = record.analyse_command(
+                    f"{shell} -c 'for f in w/{{a,b}}.md; do touch $f; done'")
+                self.assertTrue(out.get("unknown_command"))
+        out = record.analyse_command("sh -c \"bash -c 'touch w/{a,b}.md'\"")
+        self.assertEqual([w["path"] for w in out["writes"]], ["w/a.md", "w/b.md"])
+
+    def test_more_words_than_the_limit_are_not_spread(self):
+        many = "cat a{%s}" % ",".join(str(i) for i in range(record.LOOP_WORDS_MAX + 1))
+        self.assertEqual(record._spread_braces(many), many)
+
+    def test_rg_takes_its_count_in_the_same_word(self):
+        for command in ("rg -A5 x a.md", "rg -B2 x a.md", "rg -C3 x a.md", "rg -m1 x a.md"):
+            with self.subTest(command):
+                self.assertFalse(record.analyse_command(command).get("unknown_command"))
+        self.assertTrue(record.analyse_command("rg --pre=cat x a.md").get("unknown_command"))
 
 
 class TestLoopsAndConditionsWrittenOutInFull(unittest.TestCase):
