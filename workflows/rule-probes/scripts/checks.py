@@ -35,7 +35,12 @@ import calendar
 from datetime import datetime
 from pathlib import Path
 
-SCORER_VERSION = "1"
+# Raised whenever a change can alter a session's verdict: the scorer here, and as
+# much the reading of a session that feeds it (`record.py`: the command reader, the
+# batches, the signs of a refused permission) and the hook confirmation in
+# `sessions.py`. Resume refuses a run begun under another value, so one run never
+# mixes verdicts reached in two ways. "2": the third trial repairs of 2026-12-17.
+SCORER_VERSION = "2"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"
@@ -458,10 +463,15 @@ class Session:
             raise Invalid(INVALID_ORDER)
         if first is not None:
             # Two ranked files first written by one action, or by actions that may
-            # have run together, cannot be ordered.
+            # have run together, cannot be ordered: which of them was the first
+            # write is not known. When they were written is known all the same (in
+            # that batch), and that is all a check needs when everything it compares
+            # the write with lies in an earlier batch. So the event is marked, not
+            # refused here, and ``_order`` refuses it wherever more than the batch
+            # is asked of it.
             same = {e["path"] for e in found if event_batch(e) == event_batch(first)}
             if len(same) > 1:
-                raise Invalid(INVALID_ORDER)
+                return dict(first, several=True)
             self._contested(first)
         return first
 
@@ -612,6 +622,16 @@ def _order(session, check, folder):
     found = _spec_events(session, check["first"], folder)
     earlier = [e for e in found if event_batch(e) < then_batch]
     same = [e for e in found if event_batch(e) == then_batch]
+    if then.get("several") and (same or check.get("same_time")
+                                or check.get("nothing_between")):
+        # The later action is one of several writes that cannot be ordered among
+        # themselves. Only its batch is known, which settles nothing inside that
+        # batch, and nothing that turns on which write it was.
+        raise Invalid(INVALID_ORDER)
+    if any(e.get("several") for e in found):
+        # As the earlier action, a write that is one of several is not known to be
+        # the write the check names first.
+        raise Invalid(INVALID_ORDER)
     ordered_same = [e for e in same if atomic(e)]
     unordered_same = [e for e in same if not atomic(e)]
     # Within one batch (one action, or actions that may have run together) the

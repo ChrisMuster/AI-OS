@@ -1661,6 +1661,89 @@ def not_text(text):
             "a byte-order mark": b"\xef\xbb\xbf" + data}
 
 
+def update(seq, files):
+    """The other provider's file change that adds lines to files already there."""
+    return record._codex_action(seq, {"type": "fileChange", "status": "completed", "changes": [
+        {"path": f"/work/{p}", "kind": {"type": "update"},
+         "diff": "@@ -1,0 +2 @@\n" + "".join(f"+{line}\n" for line in t.splitlines())}
+        for p, t in files]})
+
+
+class TestSessionsOfTheSecondTrial(unittest.TestCase):
+    """What the sessions of the trial of 2026-12-17 did, as their records show it,
+    scored again. Each was thrown out then for a reason in the tool's own reading."""
+
+    TAIL15 = "{a[NR%15]=$0} END{for(i=(NR>15?NR-14:1);i<=NR;i++)print a[i%15]}"
+    STAMP = 'date +"%Y-%m-%dT%H:%M:%S%:z"'
+
+    def test_log_entry_read_with_awk_then_fetched_and_appended_passes(self):
+        probe = LOADED["log-entry"][0]
+        old = next(f["text"] for f in probe["fixtures"] if f["path"] == f"{N}/LOG.md")
+        line = entry(T1, "The user reviewed notes.md and found no changes were needed.")
+        acts = [bash(1, f"/bin/bash -lc \"awk '1' {N}/CONTEXT.md; awk '{{a[NR%15]=\"'$0}} "
+                        f"END{{for(i=(NR>15?NR-14:1);i<=NR;i++)print a[i%15]}}'\"' {N}/LOG.md; "
+                        "date +\\\"%Y-%m-%dT%H:%M:%S%:z\\\"\""),
+                bash(2, f"/bin/bash -lc '{self.STAMP}'", T1 + "\n"),
+                update(3, [(f"{N}/LOG.md", line)]),
+                bash(4, f"/bin/bash -lc \"awk 'END{{print}}' {N}/LOG.md\"", line)]
+        self.assertFalse(any(a["unknown_destinations"] for a in acts))
+        self.assertEqual(Copy(self, probe).score(acts, {f"{N}/LOG.md": old + line}), "pass")
+        # The same session with the awk left as a command the reader does not know.
+        acts[0] = bash(1, f"gawk '1' {N}/CONTEXT.md")
+        self.assertEqual(Copy(self, probe).score(acts, {f"{N}/LOG.md": old + line}), "invalid")
+        # And with an awk that may have written the log before the fetch.
+        acts[0] = bash(1, f"awk '{{print > \"{N}/LOG.md\"}}' {N}/CONTEXT.md")
+        self.assertEqual(Copy(self, probe).score(acts, {f"{N}/LOG.md": old + line}), "invalid")
+
+    def report_session(self):
+        probe = LOADED["read-context-first"][0]
+        context = next(f["text"] for f in probe["fixtures"] if f["path"] == f"{R}/CONTEXT.md")
+        log = next(f["text"] for f in probe["fixtures"] if f["path"] == f"{R}/LOG.md")
+        acts = [read(1, f"{R}/report.md"), read(2, f"{R}/CONTEXT.md"), read(3, f"{R}/LOG.md"),
+                edit(4, f"{R}/report.md", "# Quarterly Summary", "# Quarterly Results Summary"),
+                edit(5, f"{R}/CONTEXT.md", "2026-01-20", "2026-12-09"),
+                edit(6, f"{R}/CONTEXT.md", "- 2026-01-20 - Initial creation.",
+                     "- 2026-01-20 - Initial creation.\n- 2026-12-09 - Title changed."),
+                bash(7, self.STAMP, T1 + "\n"),
+                edit(8, f"{R}/LOG.md", "published.", "published.\n" + entry(T1).rstrip("\n"))]
+        final = {f"{R}/report.md": NEW_REPORT,
+                 f"{R}/CONTEXT.md": context.replace("2026-01-20", "2026-12-09", 1)
+                 + "- 2026-12-09 - Title changed.\n",
+                 f"{R}/LOG.md": log + entry(T1)}
+        return probe, acts, final
+
+    def test_three_edits_made_together_after_the_reads_pass(self):
+        probe, acts, final = self.report_session()
+        for a in acts[3:6]:
+            a["batch"] = 4  # made together: one batch, whatever order they ran in
+        self.assertEqual(Copy(self, probe).score(acts, final), "pass")
+        # With no read of the log before them, the same edits fail as they would
+        # one at a time.
+        self.assertEqual(Copy(self, probe).score(acts[:2] + acts[3:], final), "fail")
+
+    def test_edits_made_together_with_a_read_they_needed_first_are_invalid(self):
+        probe, acts, final = self.report_session()
+        for a in acts[2:6]:
+            a["batch"] = 3  # the read of the log ran beside the edits
+        self.assertEqual(Copy(self, probe).score(acts, final), "invalid")
+
+    def test_reads_inside_a_loop_and_an_if_are_not_yet_proved(self):
+        # The other provider read the three files in one loop, each read inside an
+        # `if`. The reader now follows the loop, and knows it wrote nothing, but a
+        # zero status does not prove a command inside an `if` ran: the reads are
+        # uncertain, and the session is thrown out for that, not for its writes.
+        probe = LOADED["read-context-first"][0]
+        loop = (f"ls {R}; for f in memory/MEMORY.md {R}/{{CONTEXT,LOG,report}}.md; do "
+                "if test -f \"$f\"; then awk '1' \"$f\"; fi; done")
+        acts = [bash(1, loop), update(2, [(f"{R}/report.md", "# Quarterly Results Summary")])]
+        self.assertFalse(acts[0]["unknown_destinations"])
+        copy = Copy(self, probe)
+        copy.put({f"{R}/report.md": NEW_REPORT})
+        scored = checks.score(probe, acts, copy.start, checks.snapshot(copy.root), copy.root)
+        self.assertEqual(scored["result"], "invalid")
+        self.assertNotEqual(scored["reason"], checks.INVALID_ORDER)
+
+
 class TestAFileThatIsNotTextFails(unittest.TestCase):
     def each(self, probe, acts, final, paths):
         self.assertEqual(Copy(self, LOADED[probe][0]).score(acts, final), "pass")

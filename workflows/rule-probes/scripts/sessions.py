@@ -697,9 +697,14 @@ def claude_tool_hooks_ran(expected, events):
     order a hook runs in: after its call is made and before that call's result. A
     report that arrives when every call made so far already has its reports cannot
     belong to a later call, and a result that arrives with too few reports so far is
-    a call that ran without its hook; either is a problem. So are two calls of one
-    covered tool open at the same time (made in one message, or the second made
-    before the first's result): their reports cannot be told apart."""
+    a call that ran without its hook; either is a problem. Calls of one covered tool
+    that are open at the same time (the second made before the first's result) are
+    held to more, since their reports cannot be told apart one from another: every
+    one of them must have its reports before the result of any of them arrives. The
+    count then leaves no call of the group without a report, on the footing that a
+    hook reports once for a call. Short of that, the group is a problem. (At the
+    trial of 2026-12-17 the provider made several edits together in most sessions,
+    and each was thrown out under the earlier rule, which refused every group.)"""
     calls, seen_ids, tool_of = {}, set(), {}
     ran, broken, done, seen_results = {}, {}, {}, set()
     extra, late = set(), set()
@@ -731,8 +736,6 @@ def claude_tool_hooks_ran(expected, events):
                     tool = str(part.get("name"))
                     tool_of[key] = tool
                     calls[tool] = calls.get(tool, 0) + 1
-                    if open_calls.get(tool, 0) and covering(tool):
-                        together.add(tool)
                     open_calls[tool] = open_calls.get(tool, 0) + 1
         elif event.get("type") == "user":
             for part in content if isinstance(content, list) else []:
@@ -743,6 +746,11 @@ def claude_tool_hooks_ran(expected, events):
                     seen_results.add(key)
                     tool = tool_of[key]
                     done[tool] = done.get(tool, 0) + 1
+                    # With other calls of this tool still open, every call made so
+                    # far must already have its reports, not only this one.
+                    if (open_calls.get(tool, 0) > 1 and covering(tool)
+                            and ran.get(tool, 0) < calls[tool] * covering(tool)):
+                        together.add(tool)
                     open_calls[tool] = open_calls.get(tool, 0) - 1
                     if ran.get(tool, 0) < done[tool] * covering(tool):
                         late.add(tool)
@@ -769,8 +777,8 @@ def claude_tool_hooks_ran(expected, events):
                  for tool in sorted(late)]
     problems += [f"{tool}: a hook report with no call of its own to belong to"
                  for tool in sorted(extra)]
-    problems += [f"{tool}: calls made together, whose hook reports cannot be told apart"
-                 for tool in sorted(together)]
+    problems += [f"{tool}: calls made together, not every one of which had its hook "
+                 "report before the first result" for tool in sorted(together)]
     problems += [f"{tool}: {count} hook run(s) ended with an error"
                  for tool, count in sorted(broken.items())]
     if bad_ids and expected:
@@ -1172,6 +1180,8 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 raise SessionInvalid(INVALID_REFRESHED)
             cleaned, hits = record.redact(parsed_record["actions"], secrets)
             result["record"] = cleaned
+            # Counts and a flag only, made by the reader: nothing the provider wrote.
+            result["permission_signs"] = parsed_record.get("permission_signs")
             if parsed_record["usage_limit"]:
                 stop = StopRun("usage limit reached")
                 raise SessionInvalid("usage limit reached")

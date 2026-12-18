@@ -209,8 +209,9 @@ def last_time(text):
 SHELLS = {"bash", "sh", "zsh", "dash", "/bin/bash", "/bin/sh", "/usr/bin/bash"}
 # Commands that, in the forms the reader accepts, write no file and run no other
 # command. Left out on purpose, so that each is an unknown command: wrappers that run
-# another command (xargs, env), programs that can write or run things from their own
-# script (awk), and cd, after which a relative path no longer means what it says.
+# another command (xargs, env), and cd, after which a relative path no longer means
+# what it says. awk, which can write or run things from its own script, is read by a
+# rule of its own (``_awk_writes_nothing``).
 READ_ONLY = {
     "ls", "pwd", "mkdir", "test", "[", "stat", "true", "false", "which", "sleep",
     "file", "du", "df", "basename", "dirname", "realpath", "readlink", "wc",
@@ -304,6 +305,10 @@ ANY_CASE = POWERSHELL | {"get-content", "gc", "new-item", "ni"}
 # The shell's own commands that move it to another folder, after which a relative
 # path no longer means what the reader takes it to mean.
 MOVERS = {"cd", "pushd", "popd"}
+# The words of an `if` statement that stand in front of a command, and how each is
+# found written bare in a script (with `fi`, which stands alone).
+IF_WORDS = {"if", "then", "elif", "else"}
+_IF_BARE = re.compile(r"(?<![^\s;&|()])(?:if|then|elif|else|fi)(?![^\s;&|()])")
 # Words that may stand in front of the command the shell runs.
 LEADERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time",
            "command", "builtin", "exec"}
@@ -320,10 +325,12 @@ LEADERS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time
 # text and nothing any accepted form prints.
 GIT_NO_WORDS = {"branch"}
 GIT_OPTIONS = {
-    "status": _o("sb", ("--short", "--branch", "--porcelain")),
+    "status": _o("sb", ("--short", "--branch", "--porcelain"), (),
+                 ("-u", "--untracked-files=")),
     "log": _o("p", ("--oneline", "--stat", "--all", "--graph", "--decorate"), ("-n",),
               ("--format=", "--pretty=")),
-    "diff": _o("", ("--stat", "--cached", "--staged", "--name-only", "--name-status")),
+    "diff": _o("", ("--stat", "--cached", "--staged", "--name-only", "--name-status",
+                    "--check")),
     "show": _o("", ("--stat", "--name-only", "--oneline")),
     "branch": _o("av", ("--show-current",)),
     "rev-parse": _o("", ("--short", "--abbrev-ref", "--show-toplevel", "--git-dir")),
@@ -391,6 +398,231 @@ SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
 _HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _PATHISH = re.compile(r"[A-Za-z0-9_./~-]+")
 _SED_RANGE = re.compile(r"^(\d+)(?:,(\d+|\$))?p$")
+
+
+# ---------------------------------------------------------------------------
+# awk, read by its program (the trial of 2026-12-17: one provider read every file
+# with awk, the one printing command the project's own hook does not block)
+# ---------------------------------------------------------------------------
+# awk writes a file or runs a command only through its program: output sent on from
+# `print` or `printf` (`>`, `>>`, `|`), `system(...)`, or `getline` fed by a command.
+# A program with none of those, given in the command's own words, prints to its
+# output and does nothing else. The program is read token by token, as awk reads it,
+# so that text in a string or a pattern is not taken for code, nor code for text.
+# Wherever the two could be told apart in more than one way (a `/` after `)`, `++`
+# or `--`; a pattern holding `[`, where versions of awk differ on a `/` inside it)
+# the program is not one the reader knows.
+_AWK_WHOLE = re.compile(r"\s*(?:1|\{\s*print(?:\s*\$0)?\s*;?\s*\})\s*")
+_AWK_BANNED = {"system", "getline"}
+# Words after which a pattern, not a division, may begin.
+_AWK_NO_OPERAND = {"print", "printf", "return", "if", "else", "while", "for", "do", "in",
+                   "delete", "exit", "next", "nextfile", "BEGIN", "END", "function",
+                   "func", "case", "default", "switch", "break", "continue"}
+_AWK_TWO = {"++", "--", "&&", "||", ">>", "<=", ">=", "==", "!=", "!~", "+=", "-=", "*=",
+            "%=", "^=", "**"}
+_AWK_ONE = set("{}()[];,+-*%^!<>|?:~=$&/.")
+_AWK_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_AWK_NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+
+
+def _awk_tokens(program):
+    """The program's tokens as (kind, text), kind one of `name`, `op`, `text` (a
+    string, a pattern or a number, whose own text is dropped); or None when the
+    program is not one the reader can split as awk would."""
+    tokens, i, n = [], 0, len(program)
+    # What the last token was: an `operand` (after which `/` divides), an `incr`
+    # (`++`, `--`: either), or `other` (after which `/` begins a pattern).
+    last = "other"
+    while i < n:
+        ch = program[i]
+        if ch == "\n":
+            last, i = "other", i + 1  # a new line ends a statement
+        elif ch in " \t\r":
+            i += 1
+        elif ch == "#":
+            while i < n and program[i] != "\n":
+                i += 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and program[j] != '"':
+                if program[j] == "\n":
+                    return None
+                j += 2 if program[j] == "\\" else 1
+            if j >= n:
+                return None
+            tokens.append(("text", ""))
+            last, i = "operand", j + 1
+        elif ch == "/" and last != "operand":
+            if last != "other":
+                return None
+            j = i + 1
+            while j < n and program[j] != "/":
+                if program[j] in "\n[":
+                    return None
+                j += 2 if program[j] == "\\" else 1
+            if j >= n:
+                return None
+            tokens.append(("text", ""))
+            last, i = "operand", j + 1
+        elif _AWK_NAME.match(program, i):
+            word = _AWK_NAME.match(program, i).group(0)
+            tokens.append(("name", word))
+            last = "other" if word in _AWK_NO_OPERAND else "operand"
+            i += len(word)
+        elif _AWK_NUMBER.match(program, i):
+            tokens.append(("text", ""))
+            last = "operand"
+            i = _AWK_NUMBER.match(program, i).end()
+        elif program[i:i + 2] in _AWK_TWO:
+            tokens.append(("op", program[i:i + 2]))
+            last = "incr" if program[i:i + 2] in ("++", "--") else "other"
+            i += 2
+        elif ch in _AWK_ONE:
+            tokens.append(("op", ch))
+            # After `)` a division may follow, or a pattern (`if (x) /re/`): either.
+            last = "operand" if ch == "]" else "incr" if ch == ")" else "other"
+            i += 1
+        else:
+            return None  # `@`, a backslash, a quote mark, anything else
+    return tokens
+
+
+def _awk_writes_nothing(program):
+    """Whether an awk program, read as awk reads it, can only print to its output."""
+    tokens = _awk_tokens(program)
+    if tokens is None:
+        return False
+    depth = base = 0
+    printing = False
+    for kind, text in tokens:
+        if kind == "name":
+            if text in _AWK_BANNED:
+                return False
+            if text in ("print", "printf"):
+                printing, base = True, depth
+        elif kind == "op":
+            if text == "(":
+                depth += 1
+            elif text == ")":
+                depth -= 1
+            elif text in (";", "}"):
+                printing = False
+            elif printing and depth <= base and text in (">", ">>", "|"):
+                # Outside brackets of its own, a `>` after `print` sends the output
+                # to a file and a `|` to a command. A new line is not taken to end
+                # the statement, so one on a later line is refused too.
+                return False
+    return True
+
+
+def _awk_parts(args):
+    """(program, files) of an awk call in the one form read: `awk [-F sep] 'program'
+    [file ...]`. (None, []) for any other option (`-f`, `-v`, `-i`), a file named
+    `-`, or a `name=value` among the files, which sets a variable."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] == "-F" and i + 1 < len(args):
+            i += 2
+        elif len(args[i]) > 2 and args[i].startswith("-F"):
+            i += 1
+        else:
+            return None, []
+    if i >= len(args):
+        return None, []
+    program, files = args[i], args[i + 1:]
+    if any(f.startswith("-") or "=" in f for f in files):
+        return None, []
+    return program, files
+
+
+# ---------------------------------------------------------------------------
+# A `for` loop over words written out in full, unrolled
+# ---------------------------------------------------------------------------
+_FOR = re.compile(
+    r"(?:(?<=[;\n])|^)[ \t]*(for)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+in[ \t]+([^;\n]*?)"
+    r"[ \t]*[;\n]\s*(do)\s(.*?)([;\n])\s*(done)(?=[ \t]*(?:[;\n]|$))", re.DOTALL)
+_LOOP_WORD = r"[A-Za-z0-9_./-]"
+_PLAIN_WORD = re.compile(_LOOP_WORD + "+")
+_BRACE_WORD = re.compile(r"(%s*)\{(%s+(?:,%s+)+)\}(%s*)" % ((_LOOP_WORD,) * 4))
+_NESTS = re.compile(r"(?<![A-Za-z0-9_$./-])(?:for|while|until|do|done|case|esac|select|"
+                    r"function)(?![A-Za-z0-9_./-])")
+LOOP_WORDS_MAX = 40
+
+
+def _loop_values(text):
+    """The words a `for` loop runs over, each written out in full (letters, digits,
+    `_ . / -`), a `{a,b}` list in a word spread as the shell spreads it; or None."""
+    values = []
+    for word in text.split():
+        brace = _BRACE_WORD.fullmatch(word)
+        if _PLAIN_WORD.fullmatch(word):
+            values.append(word)
+        elif brace:
+            values += [brace.group(1) + part + brace.group(3)
+                       for part in brace.group(2).split(",")]
+        else:
+            return None
+    return values if 0 < len(values) <= LOOP_WORDS_MAX else None
+
+
+def _put_value(body, name, value):
+    """``body`` with each `$name` and `${name}` the shell would replace (any not in
+    single quotes and not escaped) replaced by ``value``."""
+    out, quote, i = [], None, 0
+    while i < len(body):
+        ch = body[i]
+        if quote == "'":
+            quote = None if ch == "'" else quote
+        elif ch == "\\":
+            out.append(body[i:i + 2])
+            i += 2
+            continue
+        elif ch == "$":
+            for form in ("${%s}" % name, "$" + name):
+                after = body[i + len(form):i + len(form) + 1]
+                if body.startswith(form, i) and (form[1] == "{" or not re.match(r"\w", after)):
+                    out.append(value)
+                    i += len(form)
+                    break
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        elif quote == '"':
+            quote = None if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _unroll_loops(script):
+    """Write out each `for NAME in words; do body; done` as its body once for each
+    word, in order, with the word in place of `$NAME`: what the shell runs. Only a
+    loop the reader is sure of is written out: it begins a command, its words are
+    written out in full, and its body holds no loop, `case` or function of its own.
+    Any other loop is left as it is, and the reader does not know it. The body's own
+    commands are then read like any others: a `break`, or the name set again, stops
+    the reading as it would anywhere."""
+    for _ in range(8):
+        flags, _quote = _bare(script)
+        for match in _FOR.finditer(script):
+            body = match.group(5)
+            structure = (list(range(match.start(1), match.end(3)))
+                         + list(range(match.start(4), match.end(4)))
+                         + list(range(match.start(6), match.end(7))))
+            values = _loop_values(match.group(3))
+            nested = any(flags[match.start(5) + m.start()] for m in _NESTS.finditer(body))
+            if values is None or nested or not all(flags[k] for k in structure):
+                continue
+            name = match.group(2)
+            turns = " ; ".join(_put_value(body, name, value) for value in values)
+            script = script[:match.start(1)] + turns + script[match.end():]
+            break
+        else:
+            return script
+    return script
 
 
 def _bare(line, quote=None):
@@ -723,6 +955,8 @@ def analyse_command(command):
             script = words[2]
         else:
             break
+    if "<<" not in script:
+        script = _unroll_loops(script)
     script, bodies, doubt = _split_heredocs(script)
     # Only literal words are read. A heredoc the shell expands (no quoted delimiter)
     # with a `$` or a backtick in its body runs whatever that names.
@@ -771,6 +1005,14 @@ def analyse_command(command):
     #    covered by the per-command rule above (`_proved`).
     unread = rewritten or any(t in UNREAD_SHAPES for t in tokens) or any(
         mark in t for t in tokens for mark in ("$(", "`", "<(", ">("))
+    # `if`, `then`, `elif`, `else` and `fi` are the shell's own words only when
+    # written bare. One made by quoting (`'then' cp a b`) is a command's name or an
+    # argument, and the reader, which sees words with their quotes gone, cannot tell
+    # which word that was: such a script is not followed.
+    flags, _quote = _bare(script)
+    written = sum(1 for m in _IF_BARE.finditer(script)
+                  if all(flags[m.start():m.end()]))
+    unread = unread or written != sum(1 for t in tokens if t in IF_WORDS | {"fi"})
     unread = result.pop("_flow", False) or unread
     result.pop("_seen", None)
     # A script that moves the shell to another folder names its files from there:
@@ -910,6 +1152,19 @@ def _analyse_simple(words, bodies, result):
     # count.
     if joined:
         maybe_seen, seen = True, False
+    # `if a; then b; else c; fi`: each of the shell's words stands in front of the
+    # command that follows it, and `fi` alone closes the statement. The commands are
+    # read as they are. None of them is the script's last command (`fi` is), so the
+    # rule that covers any command a zero status does not prove covers them: what
+    # one read is uncertain, and what one wrote may or may not be written.
+    worded = False
+    while argv and argv[0] in IF_WORDS:
+        argv, worded = argv[1:], True
+    if (argv == ["fi"] or (worded and not argv)) and not (
+            out_targets or err_targets or stdin or odd_redirect or hidden or joined):
+        result["_seen"] = True
+        result["_others"] = result.get("_others", 0) + 1
+        return
     assigned = False
     while argv and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", argv[0]):
         argv, assigned = argv[1:], True
@@ -993,6 +1248,22 @@ def _analyse_simple(words, bodies, result):
                 elif target not in SINKS:
                     unplaced = True
             out_targets = []
+    elif name == "awk":
+        program, files = _awk_parts(args)
+        known = program is not None and _awk_writes_nothing(program)
+        if known and files and (seen or maybe_seen):
+            if _AWK_WHOLE.fullmatch(program):
+                # `awk 1 file` and `awk '{print}' file` print every line.
+                for f in files:
+                    rel = to_rel(f)
+                    if rel:
+                        entry = {"path": rel, "cover": {"mode": "whole"}}
+                        if odd_redirect or maybe_seen:
+                            entry["uncertain"] = True
+                        result["reads"].append(entry)
+            else:
+                # Any other program prints what it chooses: some of the file.
+                _shown(result, files)
     elif name in ("cp", "copy", "copy-item", "mv", "move", "move-item"):
         plain = [a for a in args if not a.startswith("-")]
         # `cp -t dir file` puts the destination first and `cp -r` writes files it
@@ -1396,6 +1667,9 @@ _DENIED = re.compile(r"requested permissions|permission.*denied|was blocked|BLOC
 # nobody could be asked (seen at the trial of 2026-12-17, on a file edit). That is
 # the tool's launch refusing the session, not the session breaking a rule.
 _NO_PERMISSION = re.compile(r"requested permissions\b.*haven't granted", re.IGNORECASE | re.DOTALL)
+# How the provider begins the result of a call a tool-use hook blocked (seen at the
+# trial of 2026-12-17: "PreToolUse:Bash hook error: [...]: BLOCKED: ...").
+_HOOK_BLOCK = re.compile(r"PreToolUse:[A-Za-z_]+ hook error\b")
 
 
 def _own_path(value, away):
@@ -1496,9 +1770,15 @@ def _counts(usage):
 
 
 def parse_claude(events):
-    """Tool calls in one assistant message may run together, so they share a
-    ``batch``: the scorer never orders events inside one batch."""
+    """Tool calls that were open at the same time may have run together, so they
+    share a ``batch``: the scorer never orders events inside one batch. A call opens
+    a new batch only when every call before it has its result. (The trial of
+    2026-12-17 showed calls made together arriving as one event each, so the event
+    a call arrives in says nothing about what ran beside it.)"""
     calls, results, order, batch_of = {}, {}, [], {}
+    open_ids, batch_number = set(), 0
+    # What the provider said of each refusal, for the three signs below.
+    said_refused, events_denied, listed = False, [], None
     tokens, elapsed, final, usage_limit, unparsed = {}, None, False, False, 0
     failed = False
     # A call the provider refused for want of a permission nobody could grant. Any
@@ -1555,7 +1835,10 @@ def parse_claude(events):
                         continue
                     calls[block.get("id")] = (block.get("name", ""), block.get("input") or {})
                     order.append(block.get("id"))
-                    batch_of[block.get("id")] = message_index
+                    if not open_ids:
+                        batch_number += 1
+                    open_ids.add(block.get("id"))
+                    batch_of[block.get("id")] = batch_number
             if is_usage_limit(_text_of(message.get("content"))) and event.get("error"):
                 usage_limit = True
         elif kind == "user":
@@ -1575,9 +1858,10 @@ def parse_claude(events):
                         continue
                     results[block.get("tool_use_id")] = (_text_of(block.get("content")),
                                                          block.get("is_error") is True)
+                    open_ids.discard(block.get("tool_use_id"))
                     if block.get("is_error") is True and _NO_PERMISSION.search(
                             _text_of(block.get("content"))):
-                        refused = True
+                        said_refused = True
         elif kind == "result":
             final = True
             # The list of calls refused for want of permission. Left out or empty,
@@ -1587,7 +1871,7 @@ def parse_claude(events):
             if denials is not None and not isinstance(denials, list):
                 muddled = True
             elif denials:
-                refused = True
+                listed = (listed or []) + denials
             tokens = _counts(event.get("usage"))
             # The provider's own duration is kept only as a whole number of 0 or
             # more; anything else is left out, and the caller's measured time is
@@ -1604,7 +1888,7 @@ def parse_claude(events):
                 failed = True
         elif kind == "system":
             if event.get("subtype") == "permission_denied":
-                refused = True
+                events_denied.append(event)
             if is_usage_limit(str(event.get("error", ""))):
                 usage_limit = True
     actions, first_seq = [], {}
@@ -1624,10 +1908,31 @@ def parse_claude(events):
             action["outcome"] = "no_result"
         action["batch"] = first_seq.setdefault(batch_of[call_id], seq)
         actions.append(action)
+    # A call the project's own hook blocked is the rule at work, not a permission
+    # nobody could grant, and is scored. The provider may still count it among its
+    # denials (supposed from the trial of 2026-12-17, where a session with two
+    # hook blocks and no refusal in any result was listed as refused; the stream
+    # was not kept, so which sign it was is not known). A denial is set aside only
+    # when it names, by its id, a call whose own failed result is a hook's block.
+    # One that names no call, or any other call, is a refusal as before.
+    blocked = {call_id for call_id, (text, is_error) in results.items()
+               if is_error and _HOOK_BLOCK.match(text or "")}
+
+    def by_hook(entry):
+        return (isinstance(entry, dict) and isinstance(entry.get("tool_use_id"), str)
+                and entry["tool_use_id"] in blocked)
+    signs = {"refusal_text": said_refused,
+             "denied_events": len(events_denied),
+             "denied_events_by_hook": sum(1 for e in events_denied if by_hook(e)),
+             "denials_listed": len(listed or []),
+             "denials_listed_by_hook": sum(1 for e in listed or [] if by_hook(e))}
+    refused = (said_refused
+               or signs["denied_events"] > signs["denied_events_by_hook"]
+               or signs["denials_listed"] > signs["denials_listed_by_hook"])
     complete = final and not muddled and all(c in results for c in order)
     return {"actions": actions, "tokens": tokens, "elapsed_ms": elapsed,
             "complete": complete, "usage_limit": usage_limit, "unparsed": unparsed,
-            "failed": failed, "permission_refused": refused}
+            "failed": failed, "permission_refused": refused, "permission_signs": signs}
 
 
 # ---------------------------------------------------------------------------

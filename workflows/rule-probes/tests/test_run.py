@@ -617,13 +617,14 @@ class TestCommandReader(unittest.TestCase):
     def test_only_plain_recognised_commands_are_known(self):
         known = ["ls templates", "cat a.md", "cd /work && cat a.md", "cat a.md ; ls",
                  "sort a.txt", "find . -name '*.md'", "cat a.md | head -n 1",
-                 "grep -n title a.md | sort"]
+                 "grep -n title a.md | sort", "if true; then ls; fi"]
         unknown = ["ls | xargs rm", "xargs touch < names.txt", "env python make.py",
                    "awk '{print > \"out.md\"}' a.md", "cd workflows && cat a.md",
                    "cd", "PATH=/tmp/bin cat a.md", "sort -o a.md a.md", "sort --output=a.md a.md",
                    "find . -fprint out.txt", "find . -exec touch {} +", "cat a.md || ls",
                    "ls & ls", "(ls)", "echo $(python make.py)", "echo `python make.py`",
-                   "cat <(python make.py)", "export A=1", "tree -o out.txt", "if true; then ls; fi"]
+                   "cat <(python make.py)", "export A=1", "tree -o out.txt",
+                   "while true; do ls; done"]
         for command in known:
             with self.subTest(known=command):
                 self.assertFalse(record.analyse_command(command).get("unknown_command"))
@@ -3413,20 +3414,40 @@ class TestToolHooksConfirmedOnEachCall(unittest.TestCase):
         events = [tool_call("a", "Bash"), tool_result("a"), tool_hook("Bash")]
         self.assertTrue(self.problems(events))
 
-    def test_calls_of_one_covered_tool_made_together_are_a_problem(self):
-        # Two reports follow two calls, but a report names the tool and not the call:
-        # the stream also fits both reports for one call and none for the other.
+    def test_calls_of_one_covered_tool_made_together_need_every_report_first(self):
+        # Second trial, 2026-12-17: the provider made several edits together in most
+        # sessions. A report names the tool and not the call, so a group is confirmed
+        # only when every call in it has a report before any of their results.
         both = {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "a", "name": "Bash", "input": {}},
             {"type": "tool_use", "id": "b", "name": "Bash", "input": {}}]}}
-        streams = ([both, tool_hook("Bash"), tool_hook("Bash"), tool_result("a"),
-                    tool_result("b")],
-                   [tool_call("a", "Bash"), tool_hook("Bash"), tool_call("b", "Bash"),
-                    tool_hook("Bash"), tool_result("a"), tool_result("b")])
-        for events in streams:
+        confirmed = ([both, tool_hook("Bash"), tool_hook("Bash"), tool_result("a"),
+                      tool_result("b")],
+                     [tool_call("a", "Bash"), tool_hook("Bash"), tool_call("b", "Bash"),
+                      tool_hook("Bash"), tool_result("a"), tool_result("b")],
+                     [tool_call("a", "Bash"), tool_call("b", "Bash"), tool_call("c", "Bash"),
+                      tool_hook("Bash"), tool_hook("Bash"), tool_hook("Bash"),
+                      tool_result("c"), tool_result("a"), tool_result("b")])
+        for events in confirmed:
+            self.assertEqual(self.problems(events), [])
+        # One report, then a result, then the other report: the first result came
+        # while a call of the group had no report yet.
+        short = ([both, tool_hook("Bash"), tool_result("a"), tool_hook("Bash"),
+                  tool_result("b")],
+                 [tool_call("a", "Bash"), tool_call("b", "Bash"), tool_call("c", "Bash"),
+                  tool_hook("Bash"), tool_hook("Bash"), tool_result("a"),
+                  tool_hook("Bash"), tool_result("b"), tool_result("c")])
+        for events in short:
             found = self.problems(events)
             self.assertEqual(len(found), 1)
             self.assertIn("together", found[0])
+        # A report too many for the group is still a report with no call of its own.
+        extra = [both, tool_hook("Bash"), tool_hook("Bash"), tool_hook("Bash"),
+                 tool_result("a"), tool_result("b")]
+        self.assertTrue(any("no call of its own" in p for p in self.problems(extra)))
+        # And a group with a report short is still a call without its hook.
+        missing = [both, tool_hook("Bash"), tool_result("a"), tool_result("b")]
+        self.assertTrue(self.problems(missing))
         # Different covered tools together, or a tool no hook covers, can be told apart.
         mixed = {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "a", "name": "Bash", "input": {}},
@@ -4669,7 +4690,11 @@ class TestRun(unittest.TestCase):
         self.assertIn("RuntimeError", h.entries()[1])
 
     def test_resume_refusals(self):
+        # "1" is the value every run made before the third trial repairs carries
+        # (cross-review round 57): such a run, left unfinished, is not resumed.
+        self.assertNotEqual(checks.SCORER_VERSION, "1")
         for field, value, name in (("scorer_version", "0", "scorer version"),
+                                   ("scorer_version", "1", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")
@@ -4932,6 +4957,248 @@ class TestARefusedPermissionIsNotARuleBroken(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertEqual(started[0]["params"], {"cwd": "/work", "approvalPolicy": "never",
                                                 "sandbox": "danger-full-access"})
+
+
+class TestAHookBlockIsNotARefusedPermission(unittest.TestCase):
+    """Second trial, 2026-12-17: a session with two commands the project's hook
+    blocked, and no refusal in any result, was thrown out as refused a permission.
+    Which of the provider's signs listed the blocks was not kept; both are held to
+    the same rule here."""
+
+    BLOCK = ('PreToolUse:Bash hook error: [python "$CLAUDE_PROJECT_DIR/workflows/rule-hooks/'
+             'scripts/run.py" --ai claude]: BLOCKED: `tail` reading LOG.md from the shell')
+
+    def events(self, text, listed=None, event=None):
+        final = {"type": "result", "subtype": "success", "is_error": False}
+        if listed is not None:
+            final["permission_denials"] = listed
+        return [{"type": "assistant", "message": {"content": [{
+                    "type": "tool_use", "id": "t1", "name": "Bash",
+                    "input": {"command": "tail -n 5 LOG.md"}}]}},
+                *([event] if event else []),
+                {"type": "user", "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": "t1", "is_error": True,
+                    "content": text}]}},
+                final]
+
+    def test_a_denial_that_names_a_call_the_hook_blocked_is_set_aside(self):
+        named = {"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}
+        event = {"type": "system", "subtype": "permission_denied", "tool_use_id": "t1"}
+        for kw in ({"listed": [named]}, {"event": event}, {"listed": [named], "event": event}):
+            with self.subTest(kw=kw):
+                out = record.parse_claude(self.events(self.BLOCK, **kw))
+                self.assertFalse(out["permission_refused"])
+                self.assertTrue(out["complete"])
+
+    def test_any_other_denial_is_still_a_refusal(self):
+        named = {"tool_name": "Bash", "tool_use_id": "t1"}
+        event = {"type": "system", "subtype": "permission_denied", "tool_use_id": "t1"}
+        cases = (
+            # the call it names failed for another reason than a hook's block
+            ("the disk is full", {"listed": [named]}),
+            ("the disk is full", {"event": event}),
+            ("it said PreToolUse:Bash hook error: later on", {"listed": [named]}),
+            # it names no call, another call, or a call by something that is no id
+            (self.BLOCK, {"listed": [{"tool_name": "Bash"}]}),
+            (self.BLOCK, {"listed": [{"tool_name": "Bash", "tool_use_id": "t2"}]}),
+            (self.BLOCK, {"listed": [{"tool_name": "Bash", "tool_use_id": 1}]}),
+            (self.BLOCK, {"listed": ["t1"]}),
+            (self.BLOCK, {"event": {"type": "system", "subtype": "permission_denied"}}),
+            (self.BLOCK, {"event": {"type": "system", "subtype": "permission_denied",
+                                    "tool_use_id": "t2"}}),
+            # one of two is the hook's, the other is not
+            (self.BLOCK, {"listed": [named, {"tool_name": "Write"}]}),
+        )
+        for text, kw in cases:
+            with self.subTest(text=text[:20], kw=kw):
+                self.assertTrue(record.parse_claude(self.events(text, **kw))["permission_refused"])
+
+    def test_a_block_whose_result_did_not_fail_sets_nothing_aside(self):
+        events = self.events(self.BLOCK, listed=[{"tool_name": "Bash", "tool_use_id": "t1"}])
+        events[1]["message"]["content"][0]["is_error"] = False
+        self.assertTrue(record.parse_claude(events)["permission_refused"])
+
+    def test_the_signs_are_kept_as_counts_in_the_result(self):
+        named = {"tool_name": "Bash", "tool_use_id": "t1"}
+        out = record.parse_claude(self.events(self.BLOCK, listed=[named, {"tool_name": "X"}]))
+        self.assertEqual(out["permission_signs"], {
+            "refusal_text": False, "denied_events": 0, "denied_events_by_hook": 0,
+            "denials_listed": 2, "denials_listed_by_hook": 1})
+        h = SessionHarness(self)
+        result = h.run()
+        self.assertEqual(result["permission_signs"], {
+            "refusal_text": False, "denied_events": 0, "denied_events_by_hook": 0,
+            "denials_listed": 0, "denials_listed_by_hook": 0})
+
+
+class TestCallsOpenTogetherShareABatch(unittest.TestCase):
+    """Second trial, 2026-12-17: calls the provider made together arrived as one
+    event each, and the reader, which went by the event, gave each its own batch."""
+
+    @staticmethod
+    def call(key, name="Edit"):
+        return {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": key, "name": name,
+            "input": {"file_path": f"/work/{key}.md", "old_string": "a", "new_string": "b"}}]}}
+
+    @staticmethod
+    def result(key):
+        return {"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": key, "content": "done"}]}}
+
+    def batches(self, events):
+        events = events + [{"type": "result", "subtype": "success", "is_error": False}]
+        return [a["batch"] for a in record.parse_claude(events)["actions"]]
+
+    def test_a_call_made_before_anothers_result_is_in_its_batch(self):
+        c, r = self.call, self.result
+        self.assertEqual(self.batches([c("a"), r("a"), c("b"), r("b")]), [1, 2])
+        self.assertEqual(self.batches([c("a"), c("b"), r("a"), r("b")]), [1, 1])
+        self.assertEqual(self.batches([c("a"), c("b"), r("b"), c("c"), r("a"), r("c"),
+                                       c("d"), r("d")]), [1, 1, 1, 4])
+        both = {"type": "assistant", "message": {"content":
+                c("a")["message"]["content"] + c("b")["message"]["content"]}}
+        self.assertEqual(self.batches([both, r("a"), r("b"), c("c"), r("c")]), [1, 1, 3])
+
+
+class TestAwkIsReadByItsProgram(unittest.TestCase):
+    """Second trial, 2026-12-17: one provider read every file with awk, which the
+    reader took for an unknown command, and all three of its sessions were thrown
+    out as "write order not established"."""
+
+    def known(self, command):
+        return not record.analyse_command(command).get("unknown_command")
+
+    def test_the_programs_seen_at_the_trial_write_nothing(self):
+        for program in ("1", "{a[NR%15]=$0} END{for(i=(NR>15?NR-14:1);i<=NR;i++)print a[i%15]}",
+                        "END{print}", "{print substr($0,1,110)}",
+                        r"NR<5||/## Workflows|^\| Workflow|^\| ---/", "/## Workflows/{n=5}n-->0",
+                        r'/^- \[ \] /{n++} END{print n,"checkboxes";exit n!=6}',
+                        r"/wikis\/CONTEXT|^- 2026-09-26|^Earlier history/", "NR<22",
+                        "{print (a > b)}", '{print "a > b"}', "{print a >= b}",
+                        "{ print $1, $2 } # print > f", "{x = a / b / c}", "NR > 3 { print }"):
+            with self.subTest(program=program):
+                self.assertTrue(record._awk_writes_nothing(program))
+                self.assertTrue(self.known(f"awk '{program}' a.md"))
+
+    def test_a_program_that_can_write_or_run_something_is_not_known(self):
+        for program in ('{print > "out.md"}', '{print >> "out.md"}', '{print | "sh"}',
+                        '{printf("%s", $0) > "out.md"}', '{print(a)(b) > "out.md"}',
+                        'BEGIN{system("touch out.md")}', '{"date" | getline d}',
+                        '{getline line < "b.md"}', '{print $1, $2 > $3}',
+                        "{print a\n > \"out.md\"}", '{if (x) print > "out.md"; else next}',
+                        '@include "lib"', 'BEGIN{@f()}', "{print a[x > y]}",
+                        # text the reader must not take for code, nor code for text
+                        '/"/{print > "out.md"} #"', '{ if (x) /"/ ; print > "f" } #"',
+                        'i++ /"/ {print > "f"} #"', '/[/]"/{print > "f"} #"',
+                        'x = 1\n/"/ {print > "f"} #"x', '{print "a} > "f"}',
+                        '{print "a\\"; print > "f"}', "{print \\\n > f}", "{print `x`}",
+                        "{print 'x'}"):
+            with self.subTest(program=program):
+                self.assertFalse(record._awk_writes_nothing(program))
+
+    def test_a_pattern_on_a_new_line_is_a_pattern(self):
+        # After a statement that ends in a name, a new line begins a pattern, whose
+        # quote mark is text; read as a division it would open a string that hid
+        # the redirect after it.
+        self.assertFalse(record._awk_writes_nothing('{ x = y\n/"/ ; print > "f" } #"'))
+        self.assertTrue(record._awk_writes_nothing('{ x = y\n/"/ ; print "f" } #"'))
+
+    def test_only_the_one_form_of_the_command_is_known(self):
+        for command in ("awk -f prog.awk a.md", "awk -v n=3 'NR<n' a.md", "awk -i inplace 1 a.md",
+                        "awk 1 n=3 a.md", "awk 1 -", "awk", "awk -F", "gawk 1 a.md",
+                        "mawk 1 a.md", "awk --version", "A=1 awk 1 a.md", "/usr/bin/awk 1 a.md",
+                        'awk "{print $1}" a.md', "awk {print} a.md"):
+            with self.subTest(command=command):
+                self.assertFalse(self.known(command))
+        for command in ("awk 1 a.md", "awk -F : '{print $1}' a.md", "awk -F: '{print $1}' a.md",
+                        "awk 'BEGIN{print 1}'", "awk 1 a.md b.md", "ls | awk 'NR<3'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.known(command))
+
+    def test_what_awk_showed_of_a_file(self):
+        def reads(command):
+            return [(r["path"], r["cover"]["mode"], bool(r.get("uncertain")))
+                    for r in record.analyse_command(command)["reads"]]
+        for program in ("1", "{print}", "{ print $0 }", "{print;}"):
+            self.assertEqual(reads(f"awk '{program}' a.md b.md"),
+                             [("a.md", "whole", False), ("b.md", "whole", False)])
+        for program in ("NR<3", "{print $1}", "{print $0, 1}", "END{print}", "2", "{pr int}"):
+            self.assertEqual(reads(f"awk '{program}' a.md"), [("a.md", "unknown", True)])
+        self.assertEqual(reads("awk 1 a.md > out.md"), [])
+        self.assertEqual(reads("awk 1 a.md ; ls"), [("a.md", "whole", True)])
+        self.assertEqual(reads("awk 1 < a.md"), [("a.md", "unknown", True)])
+        out = record.analyse_command("awk 1 a.md > out.md")
+        self.assertEqual([w["path"] for w in out["writes"]], ["out.md"])
+        self.assertFalse(out.get("unknown_command"))
+
+
+class TestLoopsAndConditionsWrittenOutInFull(unittest.TestCase):
+    """Second trial, 2026-12-17: the same provider read several files in one `for`
+    loop over names written out, with an `if` around each read."""
+
+    def test_a_loop_over_written_words_is_read_as_its_turns(self):
+        out = record.analyse_command(
+            "for f in a.md sub/{CONTEXT,LOG}.md; do if test -f \"$f\"; then awk 1 \"$f\"; fi; done")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual([(r["path"], r["cover"]["mode"], r.get("uncertain")) for r in out["reads"]],
+                         [("a.md", "whole", True), ("sub/CONTEXT.md", "whole", True),
+                          ("sub/LOG.md", "whole", True)])
+        # The loop's last command is proved by the script's status; a turn before it
+        # is not.
+        out = record.analyse_command("for f in a.md b.md; do cat $f; done")
+        self.assertEqual([(r["path"], bool(r.get("uncertain"))) for r in out["reads"]],
+                         [("a.md", True), ("b.md", False)])
+        out = record.analyse_command("for f in a b; do cp ${f}.md out/$f.md; done")
+        self.assertEqual([w["path"] for w in out["writes"]], ["out/b.md"])
+        self.assertIn("out/a.md", out["unrecognised_names"])
+        # The name inside single quotes is not the shell's to replace.
+        out = record.analyse_command("for f in a.md b.md; do awk '{print $f}' $f; done")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual(sorted(r["path"] for r in out["reads"]), ["a.md", "b.md"])
+
+    def test_a_done_inside_quotes_does_not_end_the_loop(self):
+        out = record.analyse_command("for f in a.md b.md; do cat \"$f; done\" x; done")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual(sorted(r["path"] for r in out["reads"]),
+                         ["a.md; done", "b.md; done", "x", "x"])
+
+    def test_any_other_loop_is_not_known(self):
+        for command in ("for f in *.md; do cat $f; done", "for f in $(ls); do cat $f; done",
+                        "for f in a b; do for g in c d; do cat $f$g; done; done",
+                        "for f in a b; do cat $f; break; done", "for f in a b; do f=c; cat $f; done",
+                        "for f in a b; do cat $g; done", "for f in a b; do cat $f; done; cat $f",
+                        "for f in 'a b' c; do cat $f; done", "for f in a{1..3}; do cat $f; done",
+                        "for f in a{b}; do cat $f; done", "for f in a~ b; do cat $f; done",
+                        "for f; do cat $f; done", "for ((i=0;i<3;i++)); do ls; done",
+                        "while read f; do cat $f; done", "for f in a b; do cat $f; done > out.md",
+                        "for f in a b; do cat $f; done | sh", "ls && for f in a b; do rm $f; done",
+                        "for f in a b; do case $f in a) ls;; esac; done",
+                        "for f in a b; do cat \"$f; done; \" x; done",
+                        "for f in a b; do python make.py $f; done",
+                        "for f in " + " ".join(f"w{n}" for n in range(41)) + "; do cat $f; done"):
+            with self.subTest(command=command):
+                self.assertTrue(record.analyse_command(command).get("unknown_command"))
+
+    def test_an_if_is_read_and_proves_none_of_its_commands(self):
+        out = record.analyse_command("if test -f a.md; then cat a.md; else cp b.md c.md; fi")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual([(r["path"], r.get("uncertain")) for r in out["reads"]], [("a.md", True)])
+        self.assertEqual(out["writes"], [])
+        self.assertIn("c.md", out["unrecognised_names"])
+        out = record.analyse_command("if test -f a.md\nthen\n  cat a.md\nelif true; then ls\nfi")
+        self.assertFalse(out.get("unknown_command"))
+        # A clock call inside one is not the fetch.
+        self.assertFalse(record.analyse_command("if true; then date; fi")["fetch"])
+
+    def test_a_word_of_the_shells_that_is_not_written_bare_is_not_followed(self):
+        for command in ("'then' cp a.md b.md", "if true; 'then' ls; fi", "if true; then ls; f\\i",
+                        '"if" true; then ls; fi', "if true; then ls; fi > out.md",
+                        "if true; then python make.py; fi", "if true; then ls; fi; exit",
+                        "if cd sub; then cat a.md; fi", "if true || false; then ls; fi",
+                        "if (true); then ls; fi", "then=1 ls", "fi ls"):
+            with self.subTest(command=command):
+                self.assertTrue(record.analyse_command(command).get("unknown_command"))
 
 
 class TestLabelsInASignInFileAreNotSecrets(unittest.TestCase):
