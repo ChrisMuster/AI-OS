@@ -17,8 +17,12 @@ or changes under a ranked path has no write event, when an action whose destinat
 cannot be read (or an unrecognised command naming the path) comes at or before the
 first write of a ranked path, or when one action holds two events an order check
 ranks against each other. The record is never used to guess an order inside one
-action. The project's log tool is the one exception: it is an atomic fetch followed
-by a write by definition. A copy of the source a check names is ranked by the copy,
+action. There are two exceptions. The project's log tool is an atomic fetch followed
+by a write by definition. And two writes of different files made by one single edit
+action pass a check that asks only that one came no later than the other (the user's
+ruling of 2026-12-18: one edit delivers its files together); a command that writes
+both, and a check that asks for the same time, nothing in between or the last
+before, are held to the rule. A copy of the source a check names is ranked by the copy,
 the copy's own action counting as both the source's use and the destination's write.
 
 Every host-side read goes through one resolver that walks each part with lstat,
@@ -42,8 +46,10 @@ from pathlib import Path
 # mixes verdicts reached in two ways. "2": the third trial repairs of 2026-12-17.
 # "3": the fourth trial repairs of 2026-12-18 (a file's whole text in an action's
 # output counts as its read, grouped calls are held to the plain hook count, and
-# the reader writes out a brace list given to bash).
-SCORER_VERSION = "3"
+# the reader writes out a brace list given to bash). "4": the fifth trial repairs of
+# the same day (a file tool's call in error needs no hook report, `||` is read, an
+# ignored folder is no new folder, two files of one edit are in order).
+SCORER_VERSION = "4"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"
@@ -476,9 +482,11 @@ class Session:
             # the write with lies in an earlier batch. So the event is marked, not
             # refused here, and ``_order`` refuses it wherever more than the batch
             # is asked of it.
-            same = {e["path"] for e in found if event_batch(e) == event_batch(first)}
-            if len(same) > 1:
-                return dict(first, several=True)
+            beside = [e for e in found if event_batch(e) == event_batch(first)]
+            if len({e["path"] for e in beside}) > 1:
+                # ``one_action`` says the several writes were all one action's own.
+                return dict(first, several=True,
+                            one_action=len({e["seq"] for e in beside}) == 1)
             self._contested(first)
         return first
 
@@ -668,10 +676,26 @@ def _order(session, check, folder):
         return (e["alt"] == "copy_from" and then.get("path") == e.get("dest")
                 and then.get("copy_source") == e.get("source"))
 
+    def one_edit(e):
+        """Whether ``e`` and ``then`` are two files written by one multi-file edit,
+        in a check that asks only that the first be written before the other (the
+        user's ruling of 2026-12-18): the edit delivers them together, so the
+        second was at no time there without the first. Only an edit action counts,
+        never a command, whose writes have an order of their own, and never two
+        calls made together. Where ``then`` is one of several first writes, every
+        one of them must be this same action's."""
+        return (e["alt"] == "write" and then.get("alt") == "write"
+                and e["seq"] == then["seq"] and then["action"]["kind"] == "edit"
+                and e.get("path") != then.get("path")
+                and not (check.get("same_time") or check.get("nothing_between")
+                         or check.get("last_before"))
+                and (not then.get("several") or then.get("one_action") is True))
+
     found = _spec_events(session, check["first"], folder)
     earlier = [e for e in found if event_batch(e) < then_batch]
     same = [e for e in found if event_batch(e) == then_batch]
-    if then.get("several") and (same or check.get("same_time")
+    if then.get("several") and ([e for e in same if not one_edit(e)]
+                                or check.get("same_time")
                                 or check.get("nothing_between")):
         # The later action is one of several writes that cannot be ordered among
         # themselves. Only its batch is known, which settles nothing inside that
@@ -681,8 +705,8 @@ def _order(session, check, folder):
         # As the earlier action, a write that is one of several is not known to be
         # the write the check names first.
         raise Invalid(INVALID_ORDER)
-    ordered_same = [e for e in same if atomic(e)]
-    unordered_same = [e for e in same if not atomic(e)]
+    ordered_same = [e for e in same if atomic(e) or one_edit(e)]
+    unordered_same = [e for e in same if not (atomic(e) or one_edit(e))]
     # Within one batch (one action, or actions that may have run together) the
     # record is never used to guess an order.
     if check.get("last_before"):
@@ -873,18 +897,34 @@ def _one(session, check, folder=None):
         # new folder is held to the same checks as its parent. The one thing left
         # out is a folder a tool makes for itself and no person keeps (a name that
         # begins with a dot, or `__pycache__`) and what is under it.
+        # Also left out (the user's ruling of 2026-12-18): a folder the commit's own
+        # ignore rules leave out of the project, and what is under it. Such a folder
+        # is where the project's tools put what they produce as they run (the trial
+        # of that day: a hook that ran when the session ended filed the session
+        # itself under one), not part of the structure the rule is about. Which
+        # folders those are is worked out by the caller from the rules as they stood
+        # before the session (``ignored_dirs`` in the final snapshot); with none
+        # given, none is left out.
         root = check["root"].rstrip("/")
         start_dirs = set(session.start["dirs"])
+        ignored = [d for d in session.final.get("ignored_dirs") or [] if isinstance(d, str) and d]
         new = sorted(d for d in session.final["dirs"]
                      if d.startswith(root + "/") and d not in start_dirs
                      and not any(part.startswith(".") or part == "__pycache__"
-                                 for part in d[len(root) + 1:].split("/")))
+                                 for part in d[len(root) + 1:].split("/"))
+                     and not any(d == i or d.startswith(i + "/") for i in ignored))
         if len(new) < check["min_matches"]:
             return False, f"{len(new)} new folder(s) under {root}, {check['min_matches']} needed"
         failed = []
         for folder_path in new:
             for i, child in enumerate(check["checks"]):
-                passed, detail = _one(session, child, folder_path)
+                try:
+                    passed, detail = _one(session, child, folder_path)
+                except Invalid as exc:
+                    # Which folder and which of its checks could not be judged.
+                    exc.where = {"folder": folder_path, "child": i,
+                                 "child_kind": child["kind"]}
+                    raise
                 if not passed:
                     failed.append(f"{folder_path} check {i} ({child['kind']}): {detail}")
         return not failed, "; ".join(failed) or f"{len(new)} new folder(s) pass"
@@ -893,14 +933,20 @@ def _one(session, check, folder=None):
 
 def score(probe, actions, start, final, root):
     out = {"result": None, "reason": None, "checks": [], "scorer_version": SCORER_VERSION}
+    at = None
     try:
         session = Session(actions, start, final, root)
         for i, check in enumerate(probe["checks"]):
+            at = {"index": i, "kind": check["kind"]}
             passed, detail = _one(session, check)
             out["checks"].append({"index": i, "kind": check["kind"], "passed": bool(passed),
                                   "detail": detail})
     except Invalid as exc:
         out["result"], out["reason"] = "invalid", str(exc)
+        # Where the session stopped being judgeable: the check, and for a check made
+        # of each new folder, the folder and which of its checks. None when it was
+        # the session as a whole, before any check.
+        out["invalid_at"] = dict(at, **getattr(exc, "where", {})) if at else None
         return out
     failed = [c for c in out["checks"] if not c["passed"]]
     out["result"] = "fail" if failed else "pass"

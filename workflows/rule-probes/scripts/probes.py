@@ -8,7 +8,8 @@ A probe file is strict TOML with these fields, and no others:
   rule        the exact heading (without the `#` marks) of the AGENTS.md rule it tests
   task        the request given to the session
   seed_logs   copy-relative folders that get a header-only LOG.md if they lack one
-  fixtures    [[fixtures]] tables of {path, text}: files added to the copy
+  fixtures    [[fixtures]] tables of {path, text}: files added to the copy (never
+              a .gitignore: the copy's ignore rules must be the commit's own)
   checks      [[checks]] tables, each with a known `kind`
 
 Every path the file holds, wherever it appears, goes through one validator: it must
@@ -240,6 +241,12 @@ def parse(text, source, expected_id=None):
         if not isinstance(fixture, dict) or set(fixture) != FIXTURE_FIELDS:
             _fail(source, where, "must be a table of exactly path and text")
         check_path(fixture["path"], source, f"{where}.path")
+        # The ignore rules a session's new folders are judged by are read from the
+        # copy before the session, as the commit's own. A fixture is in the copy by
+        # then, so one that is an ignore file would be a probe choosing which new
+        # folders its own checks leave out.
+        if fixture["path"].rsplit("/", 1)[-1].casefold() == ".gitignore":
+            _fail(source, f"{where}.path", "must not be a .gitignore file")
         if not isinstance(fixture["text"], str):
             _fail(source, f"{where}.text", "must be a string")
         if fixture["path"] in seen:

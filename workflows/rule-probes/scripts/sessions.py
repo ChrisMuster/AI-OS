@@ -31,9 +31,12 @@ image. The order for one session (``run_session``) is fixed:
      reports only its session-start hook before its first input, so that is what is
      confirmed before the task, and its tool-use hooks are confirmed on the task
      itself: every tool call a hook covers must have its own report that the hook
-     ran, else the session is invalid and is never scored;
+     ran, else the session is invalid and is never scored (one kind of call needs
+     none: a file tool's call that the tool itself refused, see
+     ``claude_tool_hooks_ran``);
   8. after the provider ends: the sign-in hash again (a change stops the run), the
-     copy's final tree, the score, and the result file written;
+     copy's final tree, which of its new folders the commit's ignore rules leave
+     out, the score, and the result file written;
   9. only then, from a ``finally`` block that wraps the whole session, the container
      is removed and the copy is removed. Removing the container is tried in every
      case, twice; the copy goes only once the container is confirmed gone and the
@@ -685,11 +688,15 @@ def _matcher_covers(matcher, tool):
 # A tool-use hook that ran to a decision: 0 lets the call go on, 2 blocks it. Any
 # other exit code means the hook itself broke and the call went on unchecked.
 HOOK_RAN_CODES = (0, 2)
+# The builder's provider's tools that write one file whole or not at all: a call of
+# one that ended in an error changed nothing.
+UNRUN_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
 def claude_tool_hooks_ran(expected, events):
     """Problems with the tool-use hooks over one task's events, as a list of texts;
-    empty when every tool call a hook covers has its own report that the hook ran.
+    empty when every tool call a hook covers has its own report that the hook ran
+    (the one kind of call excused is described further down).
     For each tool name, the number of ``PreToolUse:<name>`` hook reports whose exit
     code is 0 or 2 must be at least the number of calls of that tool times the number
     of expected hooks whose matcher covers it. The provider's reports carry the tool
@@ -707,9 +714,27 @@ def claude_tool_hooks_ran(expected, events):
     which call's: with as many reports as results at every result, and as many as
     calls at the end, no call is left without one, on the footing that a hook reports
     once for a call, but a call of the group that ran before its own hook, behind
-    the report of another, would not be seen."""
+    the report of another, would not be seen.
+
+    A call of a file tool (``UNRUN_TOOLS``) whose result is an error, and not a
+    hook's block, needs no report (the user's ruling of 2026-12-18). At the trial of
+    that day the provider's edit tool refused a call whose text matched twice, and
+    the session held one report fewer than calls. Such a tool writes its file whole
+    or not at all, so a call in error changed nothing, whether its hook ran or not;
+    a command in error may have written first and is never excused. A result that
+    holds a hook block's opening words anywhere, after other text or in a later
+    part, is not excused either: it may be a hook's block, and the cost of taking
+    it for one is a session thrown out, where the other mistake scores a session
+    whose hook was never confirmed. (``record.parse_claude`` reads the same words
+    at the start only, and that is the cautious side there: a denial is set aside
+    for nothing less than a result that plainly begins as a block.) An excused call
+    may still have a report (a tool can fail after its hook ran), so the count is
+    held between the calls not excused and all the calls, and what it then cannot
+    say is recorded in the workflow's Known Issues: a report made for an excused
+    call stands, in the count, for another call's."""
     calls, seen_ids, tool_of = {}, set(), {}
     ran, broken, done, seen_results = {}, {}, {}, set()
+    excused = {}
     extra, late = set(), set()
     bad_ids = False
 
@@ -745,7 +770,11 @@ def claude_tool_hooks_ran(expected, events):
                     seen_results.add(key)
                     tool = tool_of[key]
                     done[tool] = done.get(tool, 0) + 1
-                    if ran.get(tool, 0) < done[tool] * covering(tool):
+                    if (tool in UNRUN_TOOLS and part.get("is_error") is True
+                            and not record._HOOK_BLOCK.search(
+                                record._text_of(part.get("content")) or "")):
+                        excused[tool] = excused.get(tool, 0) + 1
+                    if ran.get(tool, 0) < (done[tool] - excused.get(tool, 0)) * covering(tool):
                         late.add(tool)
         elif _hook_response(event, "PreToolUse"):
             hook_name = str(event.get("hook_name", ""))
@@ -762,7 +791,7 @@ def claude_tool_hooks_ran(expected, events):
     problems += [f"{tool}: {covering(tool)} hooks cover this tool, and a report does "
                  "not say which hook it is" for tool in sorted(calls) if covering(tool) > 1]
     for tool in sorted(calls):
-        need = calls[tool] * covering(tool)
+        need = (calls[tool] - excused.get(tool, 0)) * covering(tool)
         if ran.get(tool, 0) < need:
             problems.append(f"{tool}: {ran.get(tool, 0)} hook report(s) for {calls[tool]} "
                             f"call(s), {need} needed")
@@ -1024,7 +1053,7 @@ def host_signin_path(provider, home=None):
 def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_id,
                 image_tag, image_id, versions, signin_bytes, live_root,
                 host_codex_config, write_result, base_result, remove_copy=copies.remove_copy,
-                score=checks.score):
+                score=checks.score, ignored=copies.ignored_dirs):
     """Run one session and write its result. ``versions`` is the run's provider
     versions, updated in place by the first session on a provider. Raises StopRun
     (after the result is written) when the run must stop."""
@@ -1081,6 +1110,15 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
             prompt = prompt_for(copy, probe["task"])
             store_check()
             start = checks.snapshot(copy)
+            # The project's ignore rules as they stand before the session, which is
+            # the only time they are the commit's own: read now, used after.
+            ignore_rules = {}
+            for rel in sorted(start["files"]):
+                if rel.rsplit("/", 1)[-1] == ".gitignore":
+                    store_check()
+                    data = checks.read_copy_bytes(copy, rel)
+                    if data is not None:
+                        ignore_rules[rel] = data
             # Each Docker step that names the copy's path, or that hands the
             # container anything, is a host step under the store too: under a run
             # folder that has become a link, the mount would be another folder, and
@@ -1193,10 +1231,21 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
             # and once more by the scorer.
             store_check()
             final = checks.snapshot(copy)
+            # Folders that are new and that the commit's ignore rules leave out of
+            # the project. Asked of the rules read before the session, in a folder
+            # of the tool's own, never of the copy. If git does not answer, none is
+            # left out, which is the stricter reading.
+            made = sorted(set(final["dirs"]) - set(start["dirs"]))
+            try:
+                final["ignored_dirs"] = ignored(ignore_rules, made)
+            except copies.CopyError:
+                final["ignored_dirs"] = []
             store_check()
             scored = score(probe, parsed_record["actions"], start, final, copy)
             result.update(result=scored["result"], reason=scored["reason"],
-                          checks=scored["checks"], scorer_version=scored["scorer_version"])
+                          checks=scored["checks"], scorer_version=scored["scorer_version"],
+                          invalid_at=scored.get("invalid_at"),
+                          ignored_dirs=final["ignored_dirs"])
         except SessionInvalid as exc:
             result["result"], result["reason"] = "invalid", str(exc)
         except Exception as exc:  # noqa: BLE001 - any fault of the tool's own

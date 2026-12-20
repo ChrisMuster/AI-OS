@@ -392,9 +392,10 @@ def _shows_text(name, args, table=None):
     return not (used & quiet)
 
 
-# Shell shapes whose effect the reader does not work out: a background job, an
-# alternative that may or may not run, a subshell or group, a case terminator.
-UNREAD_SHAPES = {"|&", "&", "||", "(", ")", ";;"}
+# Shell shapes whose effect the reader does not work out: a background job, a
+# subshell or group, a case terminator. An `||` alternative is read: each side is a
+# command like any other, and `_proved` says a zero status proves neither.
+UNREAD_SHAPES = {"|&", "&", "(", ")", ";;"}
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
 _HEREDOC = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
 _PATHISH = re.compile(r"[A-Za-z0-9_./~-]+")
@@ -836,21 +837,30 @@ def _simple_commands(tokens):
 def _proved(tokens):
     """For each simple command of ``_simple_commands``, whether a zero status of the
     whole script says that command itself worked: the last command does, and so does
-    one joined by `&&` to a command that does."""
-    following, current = [], False
+    one joined by `&&` to a command that does. A command that stands after `||` is
+    never one of them, since it runs only when what came before it failed: in
+    `a || b` a zero status says that one of the two worked, not which. What stands
+    after `||` is a whole pipeline, so every command of that pipeline is skipped
+    with it: in `a || b | c` the `c` is no more proved than the `b` (cross-review
+    round 63, R63-1). ``before`` therefore holds, for each command, the separator
+    in front of its pipeline, not the `|` in front of the command."""
+    following, before, current, last = [], [], False, None
     for token in tokens:
         if token in SEPARATORS:
             if current:
                 following.append(token)
-            current = False
+            current, last = False, token
         else:
+            if not current:
+                before.append(before[-1] if last == "|" and before else last)
             current = True
     if current:
         following.append(None)
     proved = [False] * len(following)
     for index in range(len(following) - 1, -1, -1):
-        proved[index] = (index == len(following) - 1
-                         or (following[index] == "&&" and proved[index + 1]))
+        proved[index] = before[index] != "||" and (
+            index == len(following) - 1
+            or (following[index] == "&&" and proved[index + 1]))
     return proved
 
 
@@ -1029,9 +1039,8 @@ def analyse_command(command):
     # Only a plain command, or plain commands one after another (`;`, `&&`, a new
     # line), every one of them recognised, is read as written. Anything else is not
     # guessed at:
-    #  - a substitution, a background job, an alternative, a subshell or a group runs
-    #    commands the reader has not followed, so the command's destinations are
-    #    unknown;
+    #  - a substitution, a background job, a subshell or a group runs commands the
+    #    reader has not followed, so the command's destinations are unknown;
     #  - so does any word the shell rewrites before the command runs (a variable, a
     #    wildcard, a brace, a `~`, an expanding heredoc): what is written is not in
     #    the words;
@@ -1039,8 +1048,9 @@ def analyse_command(command):
     #    `tee` name, but what it showed of a file is not known (`cat f | head -n 1`
     #    shows one line), so its reads are marked uncertain: never counted as a
     #    read, and never counted as no read either;
-    #  - `a && cat f ; b`, where a zero exit does not say whether `cat f` ran, is
-    #    covered by the per-command rule above (`_proved`).
+    #  - `a && cat f ; b`, where a zero exit does not say whether `cat f` ran, and
+    #    `a || b`, where it does not say which of the two ran, are covered by the
+    #    per-command rule above (`_proved`).
     unread = rewritten or any(t in UNREAD_SHAPES for t in tokens) or any(
         mark in t for t in tokens for mark in ("$(", "`", "<(", ">("))
     # `if`, `then`, `elif`, `else` and `fi` are the shell's own words only when

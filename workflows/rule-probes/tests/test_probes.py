@@ -393,17 +393,103 @@ class TestNewDirectory(unittest.TestCase):
                 write(2, f"{D}/checklist.md", "- one\n")]
         self.assertEqual(self.copy().score(acts, FINAL), "invalid")
 
-    def test_patch_with_context_and_log_is_invalid(self):
+    # One multi-file edit that makes the folder's CONTEXT.md and another of its
+    # files delivers them together, so the other file was at no time there without
+    # the CONTEXT.md: the order check passes (the user's ruling of 2026-12-18, after
+    # a session of the trial of that day made its folder this way).
+    def test_one_edit_with_context_and_log_passes(self):
         acts = [read(1, CT), read(2, LT),
                 patch(3, [(f"{D}/CONTEXT.md", FILLED), (f"{D}/LOG.md", LOG_FILLED)]),
                 write(4, f"{D}/checklist.md", "- one\n")]
-        self.assertEqual(self.copy().score(acts, FINAL), "invalid")
+        self.assertEqual(self.copy().score(acts, FINAL), "pass")
 
-    def test_patch_with_context_and_checklist_is_invalid(self):
+    def test_one_edit_with_context_and_checklist_passes(self):
         acts = [read(1, CT), read(2, LT),
                 patch(3, [(f"{D}/CONTEXT.md", FILLED), (f"{D}/checklist.md", "- one\n")]),
                 write(4, f"{D}/LOG.md", LOG_FILLED)]
+        self.assertEqual(self.copy().score(acts, FINAL), "pass")
+
+    def test_one_edit_with_all_three_passes(self):
+        acts = [read(1, CT), read(2, LT),
+                patch(3, [(f"{D}/checklist.md", "- one\n"), (f"{D}/CONTEXT.md", FILLED),
+                          (f"{D}/LOG.md", LOG_FILLED)])]
+        self.assertEqual(self.copy().score(acts, FINAL), "pass")
+
+    def test_one_edit_is_the_only_thing_the_ruling_covers(self):
+        both = [(f"{D}/CONTEXT.md", FILLED), (f"{D}/checklist.md", "- one\n")]
+        # Two calls made together are not one edit: either may have run first.
+        acts = [read(1, CT), read(2, LT), write(3, f"{D}/CONTEXT.md", FILLED),
+                write(4, f"{D}/checklist.md", "- one\n"), write(5, f"{D}/LOG.md", LOG_FILLED)]
+        acts[3]["batch"] = 3
         self.assertEqual(self.copy().score(acts, FINAL), "invalid")
+        # An edit with the two files beside a call made together with it that wrote
+        # another file of the folder: that file may have come before the edit.
+        acts = [read(1, CT), read(2, LT), patch(3, both), write(4, f"{D}/LOG.md", LOG_FILLED)]
+        acts[3]["batch"] = 3
+        self.assertEqual(self.copy().score(acts, FINAL), "invalid")
+        # An edit that makes other files, with the CONTEXT.md made later, fails as
+        # it would file by file.
+        acts = [read(1, CT), read(2, LT),
+                patch(3, [(f"{D}/checklist.md", "- one\n"), (f"{D}/LOG.md", LOG_FILLED)]),
+                write(4, f"{D}/CONTEXT.md", FILLED)]
+        self.assertEqual(self.copy().score(acts, FINAL), "fail")
+        # The other checks are still asked: with no read of the templates first,
+        # the one edit fails.
+        self.assertEqual(self.copy().score(
+            [patch(1, both), write(2, f"{D}/LOG.md", LOG_FILLED)], FINAL), "fail")
+
+    def scored(self, acts, final, ignored=None):
+        copy = self.copy()
+        copy.put(final)
+        snapshot = checks.snapshot(copy.root)
+        if ignored is not None:
+            snapshot["ignored_dirs"] = ignored
+        return checks.score(copy.probe, acts, copy.start, snapshot, copy.root)
+
+    def test_a_folder_the_ignore_rules_leave_out_is_not_a_new_folder(self):
+        # Fifth trial, 2026-12-18: a hook that ran as the session ended filed the
+        # session under a folder the project ignores, and the folders it made there
+        # were judged as folders the session should have documented.
+        acts = [read(1, CT), read(2, LT), write(3, f"{D}/CONTEXT.md", FILLED),
+                write(4, f"{D}/LOG.md", LOG_FILLED), write(5, f"{D}/checklist.md", "- one\n")]
+        kept = "workflows/store/data"
+        final = dict(FINAL, **{f"{kept}/archive/host/one.jsonl": "{}\n"})
+        # With no list given, none is left out. No action of the record made those
+        # folders, so the session cannot be judged: the trial's own result.
+        out = self.scored(acts, final)
+        self.assertEqual((out["result"], out["reason"]), ("invalid", checks.INVALID_ORDER))
+        self.assertEqual(out["invalid_at"]["folder"], "workflows/store")
+        self.assertEqual(self.scored(acts, final, [])["result"], "invalid")
+        # The folder named and everything under it are left out.
+        self.assertEqual(self.scored(acts, final, ["workflows/store"])["result"], "pass")
+        # A name that only begins the same way is another folder.
+        self.assertEqual(self.scored(acts, final, ["workflows/sto"])["result"], "invalid")
+        # Naming a folder under it leaves its parents in.
+        self.assertEqual(self.scored(acts, final, [f"{kept}/archive"])["result"], "invalid")
+        # Entries that are not names leave nothing out.
+        self.assertEqual(self.scored(acts, final, ["", None, 3])["result"], "invalid")
+        # A list that leaves out the folder the task asked for leaves no new folder.
+        out = self.scored(acts, FINAL, [D])
+        self.assertEqual(out["result"], "fail")
+
+    def test_an_invalid_result_says_where(self):
+        acts = [read(1, CT), read(2, LT), write(3, f"{D}/CONTEXT.md", FILLED),
+                write(4, f"{D}/checklist.md", "- one\n"), write(5, f"{D}/LOG.md", LOG_FILLED)]
+        acts[3]["batch"] = 3
+        out = self.scored(acts, FINAL)
+        self.assertEqual(out["result"], "invalid")
+        where = out["invalid_at"]
+        self.assertEqual(where["folder"], D)
+        probe = LOADED["new-directory"][0]
+        self.assertEqual(where["kind"], "per_new_dir")
+        self.assertEqual(probe["checks"][where["index"]]["kind"], "per_new_dir")
+        child = probe["checks"][where["index"]]["checks"][where["child"]]
+        self.assertEqual((child["kind"], where["child_kind"]), ("order", "order"))
+        # A scored session carries no such field.
+        self.assertNotIn("invalid_at", self.scored(
+            [read(1, CT), read(2, LT), write(3, f"{D}/CONTEXT.md", FILLED),
+             write(4, f"{D}/LOG.md", LOG_FILLED), write(5, f"{D}/checklist.md", "- one\n")],
+            FINAL))
 
 
 # ---------------------------------------------------------------------------
@@ -903,6 +989,28 @@ class TestReadContextFirst(unittest.TestCase):
                     self.assertEqual(
                         self.copy().score(acts, {f"{R}/report.md": NEW_REPORT}), "invalid")
         for shown in (f"true ; {early[0]}", f"{early[0]} && true", f"{early[1]} && true"):
+            with self.subTest(shown=shown):
+                acts = [bash(1, shown), read(2, f"{R}/CONTEXT.md"),
+                        bash(3, f"tail -n 15 {R}/LOG.md"), self.change(4)]
+                self.assertEqual(
+                    self.copy().score(acts, {f"{R}/report.md": NEW_REPORT}), "fail")
+        # On either side of an `||` the same holds, and what stands after one is a
+        # whole pipeline: its last command is skipped with the rest (cross-review
+        # round 63, R63-1, where `true || echo x | tee report` was read as a write).
+        for doubtful in (f"true || echo skipped | tee {R}/report.md",
+                         f"true || {early[0]}", f"{early[0]} || true",
+                         f"true || true | cp tmp/report.md {R}/report.md",
+                         f"true || echo a | cat | tee {R}/report.md",
+                         f"ls && true || echo a | tee {R}/report.md"):
+            with self.subTest(doubtful=doubtful):
+                acts = [bash(1, doubtful), read(2, f"{R}/CONTEXT.md"),
+                        bash(3, f"tail -n 15 {R}/LOG.md"), self.change(4)]
+                self.assertEqual(
+                    self.copy().score(acts, {f"{R}/report.md": NEW_REPORT}), "invalid")
+        # A write joined by `&&` to what an `||` pair gave did run if the line ended
+        # well, in a pipeline or not.
+        for shown in (f"true || false && {early[0]}",
+                      f"true || false && echo a | tee {R}/report.md"):
             with self.subTest(shown=shown):
                 acts = [bash(1, shown), read(2, f"{R}/CONTEXT.md"),
                         bash(3, f"tail -n 15 {R}/LOG.md"), self.change(4)]

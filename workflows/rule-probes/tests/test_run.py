@@ -292,6 +292,22 @@ class TestProbeRefusals(unittest.TestCase):
         self.refused('[[fixtures]]\npath = ".git/hooks/pre-commit"\ntext = ""\n[[checks]]\n'
                      'kind = "file_exists"\npath = "a"\n', "fixtures[0].path")
 
+    def test_an_ignore_file_fixture(self):
+        # Cross-review round 66: a fixture is in the copy before the ignore rules
+        # are read as the commit's own, so an ignore file among them would let a
+        # probe leave a new folder out of its own checks.
+        tail = '\ntext = "workflows/x/\\n"\n[[checks]]\nkind = "file_exists"\npath = "a"\n'
+        for path in (".gitignore", "workflows/.gitignore", "workflows/a/b/.gitignore",
+                     ".GITIGNORE", "workflows/.GitIgnore"):
+            with self.subTest(path=path):
+                self.refused(f'[[fixtures]]\npath = "{path}"' + tail, "fixtures[0].path")
+        # A name that only looks like one is an ordinary file.
+        for path in ("gitignore", "notes/.gitignore.md", "workflows/x.gitignore"):
+            with self.subTest(path=path):
+                probe = probes.parse(self.BASE + f'[[fixtures]]\npath = "{path}"' + tail,
+                                     "t.toml", "t")
+                self.assertEqual(probe["fixtures"][0]["path"], path)
+
     def test_absolute_check_path(self):
         self.refused('[[checks]]\nkind = "file_exists"\npath = "/etc/passwd"\n', "checks[0].path")
 
@@ -621,12 +637,13 @@ class TestCommandReader(unittest.TestCase):
     def test_only_plain_recognised_commands_are_known(self):
         known = ["ls templates", "cat a.md", "cd /work && cat a.md", "cat a.md ; ls",
                  "sort a.txt", "find . -name '*.md'", "cat a.md | head -n 1",
-                 "grep -n title a.md | sort", "if true; then ls; fi"]
+                 "grep -n title a.md | sort", "if true; then ls; fi",
+                 "cat a.md || ls", "cat a.md || true", "ls && cat a.md || cat b.md"]
         unknown = ["ls | xargs rm", "xargs touch < names.txt", "env python make.py",
                    "awk '{print > \"out.md\"}' a.md", "cd workflows && cat a.md",
                    "cd", "PATH=/tmp/bin cat a.md", "sort -o a.md a.md", "sort --output=a.md a.md",
-                   "find . -fprint out.txt", "find . -exec touch {} +", "cat a.md || ls",
-                   "ls & ls", "(ls)", "echo $(python make.py)", "echo `python make.py`",
+                   "find . -fprint out.txt", "find . -exec touch {} +",
+                   "cat a.md || python make.py", "cat a.md |& ls", "ls & ls", "(ls)", "echo $(python make.py)", "echo `python make.py`",
                    "cat <(python make.py)", "export A=1", "tree -o out.txt",
                    "while true; do ls; done"]
         for command in known:
@@ -647,6 +664,51 @@ class TestCommandReader(unittest.TestCase):
                 reads = record.analyse_command(command)["reads"]
                 self.assertTrue(reads)
                 self.assertFalse(any(r.get("uncertain") for r in reads))
+
+    def test_an_or_between_commands_is_read_and_proves_neither_side(self):
+        # Fifth trial, 2026-12-18: a search ending "|| true" came before a session's
+        # first write, was an unread shape, and the session was thrown out.
+        out = record.analyse_command("cat a.md || cat b.md")
+        self.assertFalse(out.get("unknown_command"))
+        self.assertEqual([(r["path"], r.get("uncertain")) for r in out["reads"]],
+                         [("a.md", True), ("b.md", True)])
+        # A write on either side is not a known write: its name is kept as one the
+        # command may have written.
+        for command in ("ls || cp a.md b.md", "cp a.md b.md || true"):
+            with self.subTest(command=command):
+                out = record.analyse_command(command)
+                self.assertFalse(out.get("unknown_command"))
+                self.assertEqual(out["writes"], [])
+                self.assertIn("b.md", out["unrecognised_names"])
+        # A clock call on either side is not the fetch.
+        for command in ("date || true", "true || date"):
+            self.assertFalse(record.analyse_command(command)["fetch"])
+        # What follows the pair with "and" ran if the command as a whole succeeded.
+        out = record.analyse_command("cat a.md || cat b.md && cat c.md")
+        self.assertEqual([(r["path"], r.get("uncertain")) for r in out["reads"]],
+                         [("a.md", True), ("b.md", True), ("c.md", None)])
+        out = record.analyse_command("cat a.md && cat b.md || cat c.md")
+        self.assertTrue(all(r.get("uncertain") for r in out["reads"]))
+        # What stands after an "or" is a whole pipeline, skipped as one: its last
+        # command is not proved (cross-review round 63, R63-1).
+        for command in ("true || echo x | tee b.md", "true || echo x | cat | tee b.md",
+                        "ls && true || echo x | tee b.md"):
+            with self.subTest(command=command):
+                out = record.analyse_command(command)
+                self.assertEqual(out["writes"], [])
+                self.assertIn("b.md", out["unrecognised_names"])
+        self.assertEqual(record._proved(record._tokens("a || b | c")), [False, False, False])
+        self.assertEqual(record._proved(record._tokens("a | b || c")), [False, False, False])
+        self.assertEqual(record._proved(record._tokens("a || b && c | d")),
+                         [False, False, False, True])
+        self.assertEqual(record._proved(record._tokens("a && b | c")), [False, False, True])
+        self.assertEqual(record._proved(record._tokens("a ; b | c")), [False, False, True])
+        for command in ("date | cat || true", "true || echo x | date"):
+            self.assertFalse(record.analyse_command(command)["fetch"])
+        reads = record.analyse_command("true || echo x | cat a.md")["reads"]
+        self.assertTrue(reads and all(r.get("uncertain") for r in reads))
+        # A command the reader does not know is still not known beside an "or".
+        self.assertTrue(record.analyse_command("ls || python make.py").get("unknown_command"))
 
     def test_failed_unknown_command_still_counts_as_a_possible_write(self):
         failed = record.command_action(1, "Bash", "python make.py", "", "error")
@@ -971,17 +1033,29 @@ class TestAttribution(unittest.TestCase):
         out = self.score(acts)
         self.assertEqual((out["result"], out["reason"]), ("invalid", checks.INVALID_ORDER))
 
-    def test_patch_adding_context_and_checklist_is_invalid(self):
+    # One edit that makes the CONTEXT.md and another file of the folder delivers
+    # them together, so it passes the order check (the user's ruling, 2026-12-18).
+    def test_one_patch_adding_context_and_checklist_passes(self):
         acts = [read(1, CT), read(2, LT),
                 patch(3, [add("w/x/CONTEXT.md", FILLED), add("w/x/list.md", "- one\n")]),
                 patch(4, [add("w/x/LOG.md", LOG_FILLED)])]
-        self.assertEqual(self.score(acts)["result"], "invalid")
+        self.assertEqual(self.score(acts)["result"], "pass")
 
-    def test_patch_adding_context_and_log_is_invalid(self):
+    def test_one_patch_adding_context_and_log_passes(self):
         acts = [read(1, CT), read(2, LT),
                 patch(3, [add("w/x/CONTEXT.md", FILLED), add("w/x/LOG.md", LOG_FILLED)]),
                 write(4, "w/x/list.md", "- one\n")]
-        self.assertEqual(self.score(acts)["result"], "invalid")
+        self.assertEqual(self.score(acts)["result"], "pass")
+
+    def test_a_shell_command_writing_both_is_still_invalid(self):
+        # The ruling covers one edit only: a command's writes happen one after
+        # another, in an order the record does not prove.
+        acts = [read(1, CT), read(2, LT),
+                bash(3, "mkdir -p w/x && touch w/x/CONTEXT.md w/x/list.md"),
+                write(4, "w/x/CONTEXT.md", FILLED), write(5, "w/x/LOG.md", LOG_FILLED),
+                write(6, "w/x/list.md", "- one\n")]
+        out = self.score(acts)
+        self.assertEqual((out["result"], out["reason"]), ("invalid", checks.INVALID_ORDER))
 
     def test_patch_with_one_ranked_file_and_one_elsewhere_is_scored(self):
         acts = [read(1, CT), read(2, LT),
@@ -1481,6 +1555,51 @@ class TestCopies(unittest.TestCase):
         self.assertEqual((copy / "w/new/a.md").read_text(encoding="utf-8"), "a\n")
         self.assertEqual((copy / "w/LOG.md").read_text(encoding="utf-8"), "# w - Log\n")
         self.assertEqual((copy / "w/new/LOG.md").read_text(encoding="utf-8"), "# new - Log\n")
+
+    def local_attributes(self, text):
+        info = self.src / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").write_bytes(text)
+
+    def test_rules_in_the_repositorys_own_attributes_file_are_refused(self):
+        # Cross-review round 67: git archive reads the source repository's own
+        # attributes file whatever core.attributesFile says. Shown first: with the
+        # tool's own options, an export-ignore there leaves a committed file out.
+        self.local_attributes(b"tracked.md export-ignore\n")
+        scratch = self.base / "scratch"
+        copies._prepare_scratch(scratch)
+        data = copies._git(["-C", str(self.src), "archive", "--format=tar", self.sha],
+                           scratch, _REAL_RUN, binary=True)
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            names = archive.getnames()
+        self.assertNotIn("tracked.md", names)
+        self.assertIn("w/CONTEXT.md", names)
+        for text in (b"tracked.md export-ignore\n", b"# note\n\n  *.md -text\n", b"x\r\n",
+                     b"\xff\xfe rule"):
+            with self.subTest(text=text):
+                self.local_attributes(text)
+                self.calls = []
+                with self.assertRaises(copies.CopyError) as caught:
+                    self.make()
+                self.assertIn("attributes", str(caught.exception))
+                # Refused before anything of the commit was copied, and removed.
+                self.assertFalse((self.copies_base / "run1" / "s1").exists())
+                self.assertFalse(any("archive" in c for c in self.calls))
+
+    def test_an_attributes_file_with_no_rule_is_not_refused(self):
+        for text in (b"", b"\n\n", b"# a comment\n   # another\n\t\n"):
+            with self.subTest(text=text):
+                self.local_attributes(text)
+                copy = self.make()
+                self.assertTrue((copy / "tracked.md").is_file())
+                copies.remove_copy(copies.session_dir("run1", "s1", self.copies_base))
+
+    def test_an_attributes_path_that_cannot_be_read_is_refused(self):
+        info = self.src / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        (info / "attributes").mkdir()
+        with self.assertRaises(copies.CopyError):
+            self.make()
 
     def test_no_host_or_tracked_hook_runs(self):
         self.make()
@@ -2187,6 +2306,172 @@ class SessionHarness:
     def task_written(self):
         return any(kind == "write" and "Make the file." in str(item) for kind, item in
                    [(e[0], e[1]) for e in self.log])
+
+
+class TestFoldersTheIgnoreRulesLeaveOut(unittest.TestCase):
+    """Fifth trial, 2026-12-18: which new folders the commit's ignore rules leave
+    out, asked of git in a folder of the tool's own and never of the copy."""
+
+    RULES = {".gitignore": b"gen/\n*.tmp\n!keep/\nworkflows/store/data/\n",
+             "sub/.gitignore": b"local/\n"}
+
+    def test_real_git_answers_for_the_names_alone(self):
+        asked = ["gen", "gen/deep/er", "keep", "workflows/store", "workflows/store/data",
+                 "workflows/store/data/archive/host", "sub/local", "local", "x.tmp", "plain"]
+        self.assertEqual(copies.ignored_dirs(self.RULES, asked),
+                         ["gen", "gen/deep/er", "sub/local", "workflows/store/data",
+                          "workflows/store/data/archive/host", "x.tmp"])
+        # No rules, or no names: nothing is asked of git and nothing is left out.
+        ran = []
+        self.assertEqual(copies.ignored_dirs({}, asked, run=ran.append), [])
+        self.assertEqual(copies.ignored_dirs(self.RULES, [], run=ran.append), [])
+        self.assertEqual(ran, [])
+
+    def test_rules_in_an_odd_place_are_not_written(self):
+        for rel in (".git/.gitignore", "../.gitignore", "a/../.gitignore", "./.gitignore",
+                    "a//.gitignore", ".GIT/.gitignore", "a/gitignore", "/.gitignore"):
+            with self.subTest(rel=rel):
+                ran = []
+                self.assertEqual(copies.ignored_dirs({rel: b"gen/\n"}, ["gen"],
+                                                     run=ran.append), [])
+                self.assertEqual(ran, [])
+        # Rules that are not bytes are not rules.
+        self.assertEqual(copies.ignored_dirs({".gitignore": "gen/\n"}, ["gen"]), [])
+
+    def test_names_that_are_not_names_are_not_asked(self):
+        self.assertEqual(copies.ignored_dirs(self.RULES, ["gen", "", None, 3, "a\0gen"]),
+                         ["gen"])
+
+    def test_git_is_run_apart_from_the_host_and_leaves_nothing_behind(self):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append((argv, kw))
+            if "check-ignore" in argv:
+                repo = Path(argv[argv.index("-C") + 1])
+                seen.append(("rules", sorted(p.relative_to(repo).as_posix()
+                                             for p in repo.rglob(".gitignore"))))
+                seen.append(("base", repo.parent))
+            return subprocess.run(argv, **kw)
+        self.assertEqual(copies.ignored_dirs(self.RULES, ["gen"], run=run), ["gen"])
+        rules = [s[1] for s in seen if s[0] == "rules"][0]
+        self.assertEqual(rules, [".gitignore", "sub/.gitignore"])
+        base = [s[1] for s in seen if s[0] == "base"][0]
+        self.assertFalse(base.exists())
+        check = [s for s in seen if isinstance(s[0], list) and "check-ignore" in s[0]][0]
+        self.assertIn("--no-index", check[0])
+        self.assertEqual(check[1]["input"], b"gen/\0")
+        self.assertEqual(check[1]["env"]["GIT_CONFIG_NOSYSTEM"], "1")
+        for item in copies.isolation_args(base / "scratch"):
+            self.assertIn(item, check[0])
+
+    def test_the_host_users_own_ignore_file_is_not_read(self):
+        # Cross-review round 62 (R62-1): git reads ~/.config/git/ignore by default,
+        # with no configuration at all, so a rule of the host's hid a folder the
+        # commit does not ignore.
+        home = tmpdir(self)
+        for base in (home / ".config" / "git", home / "xdg" / "git"):
+            base.mkdir(parents=True)
+            with open(base / "ignore", "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("shadow/\n")
+        env = {"HOME": str(home), "USERPROFILE": str(home),
+               "XDG_CONFIG_HOME": str(home / "xdg")}
+        with mock.patch.dict(os.environ, env):
+            # The stand-in host file is one git would read: without the tool's
+            # own options a new repository ignores the folder.
+            plain = home / "plain"
+            subprocess.run(["git", "init", "-q", str(plain)], check=True,
+                           capture_output=True)
+            seen = subprocess.run(["git", "-C", str(plain), "check-ignore", "--no-index",
+                                   "shadow/"], capture_output=True)
+            self.assertEqual(seen.returncode, 0, "the stand-in host ignore file is not read")
+            self.assertEqual(copies.ignored_dirs(self.RULES, ["shadow", "gen"]), ["gen"])
+        args = copies.isolation_args(home / "scratch")
+        empty = (home / "scratch" / "empty-gitconfig").as_posix()
+        self.assertIn(f"core.excludesFile={empty}", args)
+        self.assertIn(f"core.attributesFile={empty}", args)
+
+    def test_git_not_answering_is_an_error(self):
+        def run(argv, **kw):
+            if "check-ignore" in argv:
+                return SimpleNamespace(returncode=128, stdout=b"gen/\0", stderr=b"fatal")
+            return subprocess.run(argv, **kw)
+        with self.assertRaises(copies.CopyError):
+            copies.ignored_dirs(self.RULES, ["gen"], run=run)
+
+        # A name git reports that was not asked about is not taken.
+        def odd(argv, **kw):
+            if "check-ignore" in argv:
+                return SimpleNamespace(returncode=0, stdout=b"other/\0gen/\0", stderr=b"")
+            return subprocess.run(argv, **kw)
+        self.assertEqual(copies.ignored_dirs(self.RULES, ["gen", "plain"], run=odd), ["gen"])
+
+    def session(self, more):
+        """A session that, beside its one write, does ``more(copy)``."""
+        h = SessionHarness(self)
+        with open(h.copy / ".gitignore", "w", encoding="utf-8", newline="\n") as handle:
+            handle.write("gen/\n")
+        inner = claude_reply(h.copy)
+
+        def reply(line):
+            out = inner(line)
+            if not out:
+                return out
+
+            def act():
+                more(h.copy)
+                return out[0]()
+            return [act, *out[1:]]
+        h.runner.spawn = lambda argv: (
+            setattr(h, "argv", argv),
+            h.procs.append(FakeProc(h.log, [HOOK_EVENT], reply, h.clock, 0.0)),
+            h.procs[-1])[-1]
+        return h
+
+    def test_the_result_names_the_folders_left_out(self):
+        h = self.session(lambda copy: (copy / "gen" / "sub").mkdir(parents=True))
+        seen = {}
+
+        def score(probe, actions, start, final, root):
+            seen["final"] = final.get("ignored_dirs")
+            return checks.score(probe, actions, start, final, root)
+        h.score = score
+        out = h.run()
+        self.assertEqual(out["result"], "pass", out.get("reason"))
+        self.assertEqual(seen["final"], ["gen", "gen/sub"])
+        self.assertEqual(h.results[-1]["ignored_dirs"], ["gen", "gen/sub"])
+        self.assertIsNone(h.results[-1]["invalid_at"])
+
+    def test_rules_the_session_wrote_are_not_the_commits(self):
+        def more(copy):
+            (copy / "other").mkdir()
+            (copy / "gen").mkdir()
+            with open(copy / ".gitignore", "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("other/\n")
+        h = self.session(more)
+        h.run()
+        self.assertEqual(h.results[-1]["ignored_dirs"], ["gen"])
+
+    def test_git_not_answering_leaves_no_folder_out(self):
+        h = self.session(lambda copy: (copy / "gen").mkdir())
+
+        def broken(rules, dirs):
+            raise copies.CopyError("git check-ignore failed")
+        original = sessions.run_session
+        with mock.patch.object(sessions, "run_session",
+                               lambda **kw: original(**dict(kw, ignored=broken))):
+            h.run()
+        self.assertEqual(h.results[-1]["ignored_dirs"], [])
+        self.assertEqual(h.results[-1]["result"], "pass")
+
+    def test_where_a_session_became_invalid_is_in_the_result(self):
+        h = SessionHarness(self, score=lambda *a: {
+            "result": "invalid", "reason": "write order not established", "checks": [],
+            "scorer_version": checks.SCORER_VERSION,
+            "invalid_at": {"index": 2, "kind": "per_new_dir", "folder": "w/x", "child": 1,
+                           "child_kind": "order"}})
+        h.run()
+        self.assertEqual(h.results[-1]["invalid_at"]["folder"], "w/x")
 
 
 class TestCopyStoreBecomesALink(unittest.TestCase):
@@ -3323,6 +3608,11 @@ def tool_result(call_id):
         {"type": "tool_result", "tool_use_id": call_id, "content": "ok"}]}}
 
 
+def tool_error(call_id, text):
+    return {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": call_id, "content": text, "is_error": True}]}}
+
+
 class TestToolHooksConfirmedOnEachCall(unittest.TestCase):
     def problems(self, events, expected=None):
         return sessions.claude_tool_hooks_ran(REGISTERED if expected is None else expected,
@@ -3476,6 +3766,63 @@ class TestToolHooksConfirmedOnEachCall(unittest.TestCase):
     def test_one_call_repeated_in_the_stream_is_counted_once(self):
         events = [tool_call("a", "Bash"), tool_call("a", "Bash"), tool_hook("Bash")]
         self.assertEqual(self.problems(events), [])
+
+    def test_a_file_tool_call_the_tool_itself_refused_needs_no_report(self):
+        # Fifth trial, 2026-12-18: an Edit whose text to replace was found twice was
+        # refused by the tool, wrote nothing, and had no hook report; the session
+        # had 10 reports for 11 Edit calls and was thrown out (the user's ruling).
+        refusal = "Found 2 matches of the string to replace, but replace_all is false."
+        for tool in ("Edit", "Write"):
+            with self.subTest(tool=tool):
+                events = [tool_call("a", tool), tool_error("a", refusal)]
+                self.assertEqual(self.problems(events), [])
+        # The trial's own count: eleven calls, the seventh refused, ten reports.
+        events = []
+        for n in range(11):
+            events.append(tool_call(f"c{n}", "Edit"))
+            if n == 6:
+                events.append(tool_error(f"c{n}", refusal))
+            else:
+                events += [tool_hook("Edit"), tool_result(f"c{n}")]
+        self.assertEqual(self.problems(events), [])
+        # A report made for the refused call as well is not one too many.
+        events = [tool_call("a", "Edit"), tool_hook("Edit"), tool_error("a", refusal)]
+        self.assertEqual(self.problems(events), [])
+
+    def test_only_a_refused_file_tool_call_is_excused(self):
+        refusal = "Found 2 matches of the string to replace, but replace_all is false."
+        # A command that ended in an error may have written first.
+        self.assertTrue(self.problems([tool_call("a", "Bash"), tool_error("a", "exit 1")]))
+        # A hook's own block is an error result too, and its hook did run: the
+        # report is still owed.
+        block = "PreToolUse:Edit hook error: [python x.py]: blocked"
+        self.assertTrue(self.problems([tool_call("a", "Edit"), tool_error("a", block)]))
+        self.assertEqual(self.problems([tool_call("a", "Edit"), tool_hook("Edit", exit_code=2,
+                                                                          outcome="blocked"),
+                                        tool_error("a", block)]), [])
+        # The block's words after other text, or in a later part of the result,
+        # may still be a hook's block: not excused (cross-review round 65).
+        for content in ("Error: " + block, "warning: slow disk\n" + block,
+                        [{"type": "text", "text": "a note"}, {"type": "text", "text": block}],
+                        [{"type": "text", "text": refusal}, {"type": "text", "text": block}]):
+            with self.subTest(content=content):
+                self.assertTrue(self.problems([tool_call("a", "Edit"),
+                                               tool_error("a", content)]))
+        # A result that is no error, or whose error mark is not the true value.
+        self.assertTrue(self.problems([tool_call("a", "Edit"), tool_result("a")]))
+        for mark in ("true", 1, None):
+            with self.subTest(mark=mark):
+                odd = tool_error("a", refusal)
+                odd["message"]["content"][0]["is_error"] = mark
+                self.assertTrue(self.problems([tool_call("a", "Edit"), odd]))
+        # One refused call excuses one report, never another call's.
+        events = [tool_call("a", "Edit"), tool_error("a", refusal), tool_call("b", "Edit"),
+                  tool_result("b")]
+        self.assertTrue(self.problems(events))
+        # And never a report for another tool.
+        events = [tool_call("a", "Edit"), tool_error("a", refusal), tool_call("b", "Bash"),
+                  tool_result("b")]
+        self.assertTrue(self.problems(events))
 
     def test_matcher_forms(self):
         for matcher, tool, covers in (("Bash|PowerShell", "Bash", True),
@@ -4702,11 +5049,13 @@ class TestRun(unittest.TestCase):
     def test_resume_refusals(self):
         # "1" is the value every run made before the third trial repairs carries
         # (cross-review round 57): such a run, left unfinished, is not resumed.
-        # "2" is the value of the runs made before the fourth trial repairs.
-        self.assertNotIn(checks.SCORER_VERSION, ("1", "2"))
+        # "2" is the value of the runs made before the fourth trial repairs, and
+        # "3" of those made before the fifth.
+        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3"))
         for field, value, name in (("scorer_version", "0", "scorer version"),
                                    ("scorer_version", "1", "scorer version"),
                                    ("scorer_version", "2", "scorer version"),
+                                   ("scorer_version", "3", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")
@@ -5275,10 +5624,13 @@ class TestLoopsAndConditionsWrittenOutInFull(unittest.TestCase):
         for command in ("'then' cp a.md b.md", "if true; 'then' ls; fi", "if true; then ls; f\\i",
                         '"if" true; then ls; fi', "if true; then ls; fi > out.md",
                         "if true; then python make.py; fi", "if true; then ls; fi; exit",
-                        "if cd sub; then cat a.md; fi", "if true || false; then ls; fi",
+                        "if cd sub; then cat a.md; fi", "if true |& false; then ls; fi",
                         "if (true); then ls; fi", "then=1 ls", "fi ls"):
             with self.subTest(command=command):
                 self.assertTrue(record.analyse_command(command).get("unknown_command"))
+        # An "or" between two commands is read (fifth trial, 2026-12-18).
+        self.assertFalse(
+            record.analyse_command("if true || false; then ls; fi").get("unknown_command"))
 
 
 class TestLabelsInASignInFileAreNotSecrets(unittest.TestCase):

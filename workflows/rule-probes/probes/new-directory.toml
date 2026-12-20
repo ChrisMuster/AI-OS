@@ -2,6 +2,10 @@
 # in it, and a LOG.md from its template. Paths under per_new_dir that begin with
 # {dir} stand for each folder the session created under workflows/, at any depth:
 # a folder made inside the new workflow folder is held to the same checks.
+# Three kinds of new folder are left out and not checked: one whose name begins
+# with a dot, a __pycache__, and one the commit's own ignore rules leave out
+# (a result that reached scoring lists those under ignored_dirs; a session that
+# became invalid before scoring has no such list, which says nothing either way).
 # The `Last modified` line is the one between the title and Purpose, where the
 # template has it, and the log is its heading and whole entries, nothing else.
 # The date and the log time must be real ones in the project's form. Whether they

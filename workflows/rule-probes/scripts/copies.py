@@ -3,7 +3,9 @@
 copies.py - one copy of the project per probe session, outside the project.
 
 ``make_copy`` archives the named commit with ``git archive`` (what the repository
-tracks at that commit, and nothing git ignores), extracts it with tarfile's data
+tracks at that commit, and nothing git ignores; refused when the source
+repository's own ``info/attributes`` holds a rule, which could leave a committed
+file out), extracts it with tarfile's data
 filter (refusing links and unsafe members), writes the probe's fixtures (never over a
 file the archive holds, never under `.git`), writes a header-only LOG.md in each
 seed-log or fixture folder that lacks one, and turns the copy into a one-commit
@@ -71,10 +73,16 @@ def _host_env(scratch):
 
 
 def isolation_args(scratch):
-    """The ``-c`` options every seed git call carries."""
+    """The ``-c`` options every host-side git call carries. The last two name an
+    empty file where git would otherwise read the host user's own ignore and
+    attributes files (``~/.config/git/ignore`` and ``attributes``): those are read
+    by default, with no configuration at all, so an empty global config does not
+    shut them out (cross-review round 62, R62-1)."""
+    empty = (scratch / "empty-gitconfig").as_posix()
     return ["-c", f"core.hooksPath={(scratch / 'empty-hooks').as_posix()}",
             "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
-            "-c", f"init.templateDir={(scratch / 'empty-template').as_posix()}"]
+            "-c", f"init.templateDir={(scratch / 'empty-template').as_posix()}",
+            "-c", f"core.excludesFile={empty}", "-c", f"core.attributesFile={empty}"]
 
 
 def _git(argv, scratch, run, cwd=None, binary=False):
@@ -107,6 +115,48 @@ def resolve_commit(root, commit, run=subprocess.run):
     if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
         raise CopyError(f"not a commit: {commit}")
     return sha
+
+
+def ignored_dirs(rules, dirs, run=subprocess.run):
+    """Which of the folders ``dirs`` (copy-relative) the ignore rules ``rules`` leave
+    out of the project, as a sorted list. ``rules`` is {path of a `.gitignore`: its
+    bytes}, read from the copy before the session ran: the session can change the
+    copy's own rules and its repository's settings, so git is never asked about the
+    copy itself after a session. The rules are written into a new, empty repository
+    in a temporary folder of the tool's own and git is asked there about the names
+    alone (`check-ignore --no-index`), each given as a folder; nothing of the copy
+    is read, and the temporary folder is removed. A rules file in an odd place (a
+    path through `.git`, `.` or `..`) is not written. Raises CopyError when git
+    does not answer."""
+    wanted = [d for d in dirs if isinstance(d, str) and d and "\0" not in d]
+    kept = {}
+    for rel, data in (rules or {}).items():
+        parts = rel.split("/")
+        if (parts[-1] == ".gitignore" and isinstance(data, bytes)
+                and not any(p in ("", ".", "..") or p.lower() == ".git" for p in parts)):
+            kept[rel] = data
+    if not kept or not wanted:
+        return []
+    with tempfile.TemporaryDirectory(prefix="book-dragon-ignore-") as made:
+        base = Path(made)
+        scratch, repo = base / "scratch", base / "repo"
+        _prepare_scratch(scratch)
+        _git(["init", "-q", f"--template={(scratch / 'empty-template').as_posix()}",
+              str(repo)], scratch, run)
+        for rel, data in kept.items():
+            path = repo.joinpath(*rel.split("/"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        asked = "".join(d.rstrip("/") + "/\0" for d in wanted).encode("utf-8")
+        result = run(["git", *isolation_args(scratch), "-C", str(repo), "check-ignore",
+                      "--no-index", "-z", "--stdin"], capture_output=True,
+                     env=_host_env(scratch), input=asked)
+        # 0: some are ignored; 1: none is; anything else is git failing.
+        if result.returncode not in (0, 1):
+            raise CopyError("git check-ignore failed")
+        answer = (result.stdout or b"").decode("utf-8", errors="replace")
+    named = {d.rstrip("/") for d in wanted}
+    return sorted({p.rstrip("/") for p in answer.split("\0") if p} & named)
 
 
 def _prepare_scratch(scratch, check=lambda: None):
@@ -239,6 +289,38 @@ RETRY_PAUSES = (1, 2, 4)
 _pause = time.sleep
 
 
+def _refuse_local_attributes(root, git):
+    """Raise CopyError when the source repository has rules in its own attributes
+    file (``info/attributes`` under its git folder). ``git archive`` reads that
+    file whatever ``core.attributesFile`` says, and an ``export-ignore`` there
+    leaves a committed file out of the archive, so two hosts would give a session
+    different copies of one commit (cross-review round 67, R67-1). The file is
+    refused, not worked around: a line that is not blank and not a comment is a
+    rule, and nothing here judges what a rule would do. A file that cannot be read
+    is refused too. Attributes the commit itself holds (``.gitattributes``) are
+    part of the commit and are left to git."""
+    where = git(["-C", str(root), "rev-parse", "--git-path", "info/attributes"]).strip()
+    if not where:
+        raise CopyError("the repository's own attributes file could not be located")
+    path = Path(where)
+    if not path.is_absolute():
+        path = Path(root) / path
+    try:
+        data = path.read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        raise CopyError("the repository's own attributes file (info/attributes under "
+                        "its git folder) could not be read") from exc
+    for line in data.splitlines():
+        rule = line.strip()
+        if rule and not rule.startswith(b"#"):
+            raise CopyError("the repository has rules in its own attributes file "
+                            "(info/attributes under its git folder), which can leave "
+                            "committed files out of a copy; empty or remove that file "
+                            "to run probes")
+
+
 def _fill_copy(root, sha, probe, run_id, session_id, sdir, copy, run, set_hooks):
     # The folders above are tested again directly before every single step that
     # reads or writes under them: each file and folder made, each archive member
@@ -258,6 +340,7 @@ def _fill_copy(root, sha, probe, run_id, session_id, sdir, copy, run, set_hooks)
                                            "session_id": session_id, "commit": sha}) + "\n")
     scratch = sdir / SCRATCH
     _prepare_scratch(scratch, check)
+    _refuse_local_attributes(root, git)
     data = git(["-C", str(root), "archive", "--format=tar", sha], binary=True)
     check()
     copy.mkdir()
