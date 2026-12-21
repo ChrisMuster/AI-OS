@@ -52,6 +52,7 @@ import copies  # noqa: E402
 import probes  # noqa: E402
 import report  # noqa: E402
 import sessions  # noqa: E402
+import watch  # noqa: E402
 
 PROJECT_ROOT = SCRIPTS.parent.parent.parent
 WORKFLOW = SCRIPTS.parent
@@ -243,7 +244,9 @@ class Env:
         self.root = Path(root)
         self.results_dir = Path(results_dir)
         self.log_path = Path(log_path)
-        self.runner = runner or sessions.Runner()
+        # A real run watches each session's copy from the host (`watch.py`); a
+        # runner handed in by a test does only what that test gave it.
+        self.runner = runner or sessions.Runner(watch=watch.Watcher)
         self.copies_base = copies_base
         self.home = Path(home) if home else Path.home()
         self.probes_dir = probes_dir

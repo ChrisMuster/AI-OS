@@ -64,6 +64,7 @@ from types import SimpleNamespace
 import checks
 import copies
 import record
+import watch
 
 PROBE_UID = 10001
 PROBE_GID = 10001
@@ -206,8 +207,12 @@ class Process:
 
 
 class Runner:
-    def __init__(self, docker=real_docker, spawn=Process, clock=time.monotonic):
-        self.docker, self.spawn, self.clock = docker, spawn, clock
+    """``watch`` makes the watcher of one session's copy (``watch.Watcher``), called
+    as ``watch(copy, check, clock)``. With none, no copy is watched and every action
+    whose destinations cannot be read counts as it always did."""
+
+    def __init__(self, docker=real_docker, spawn=Process, clock=time.monotonic, watch=None):
+        self.docker, self.spawn, self.clock, self.watch = docker, spawn, clock, watch
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +742,7 @@ def claude_tool_hooks_ran(expected, events):
     excused = {}
     extra, late = set(), set()
     bad_ids = False
+    misnamed = 0
 
     def covering(tool):
         return sum(1 for hook in expected if _matcher_covers(hook["matcher"], tool))
@@ -777,9 +783,12 @@ def claude_tool_hooks_ran(expected, events):
                     if ran.get(tool, 0) < (done[tool] - excused.get(tool, 0)) * covering(tool):
                         late.add(tool)
         elif _hook_response(event, "PreToolUse"):
-            hook_name = str(event.get("hook_name", ""))
-            tool = hook_name.split(":", 1)[1] if ":" in hook_name else ""
-            if _exit_code(event) in HOOK_RAN_CODES:
+            tool = record.hook_report_tool(event)
+            if tool is None:
+                # Its name is not this event's (cross-review round 75, R75-1): it
+                # is no tool's report, and nothing can be held of the count.
+                misnamed += 1
+            elif _exit_code(event) in HOOK_RAN_CODES:
                 ran[tool] = ran.get(tool, 0) + 1
                 if ran[tool] > calls.get(tool, 0) * covering(tool):
                     extra.add(tool)
@@ -801,6 +810,9 @@ def claude_tool_hooks_ran(expected, events):
                  for tool in sorted(extra)]
     problems += [f"{tool}: {count} hook run(s) ended with an error"
                  for tool, count in sorted(broken.items())]
+    if misnamed:
+        problems.append(f"{misnamed} tool-use hook report(s) whose name is not "
+                        "`PreToolUse:` and a tool")
     if bad_ids and expected:
         problems.append("a tool call with no id in text, which cannot be tied to its "
                         "hook report")
@@ -830,8 +842,36 @@ def _drop_provider_output(result):
     result["signin_refreshed"] = True
 
 
-def run_claude(runner, name, prompt, expected, task_going=_nothing):
-    """Start the builder-side provider with no prompt argument and confirm, in that
+def judge_windows(watcher, actions):
+    """Stop ``watcher`` and say, of each action whose destinations cannot be read,
+    whether the copy stayed as it was while the action ran (``copy_unchanged``).
+    Every action's ``window`` (when its first sign and its result were read) is
+    taken out again: it is the tool's own clock and belongs in no result.
+
+    Only an action that names no write of its own is asked about, and never a
+    write tool whose path could not be placed: that one is known to have written,
+    somewhere the watcher does not see. The window is widened by ``watch.LEAD``
+    before and ``watch.SETTLE`` after, and the closing look waits for the last of
+    them."""
+    asked = []
+    for action in actions:
+        window = action.pop("window", None)
+        if (action.get("unknown_destinations") and action.get("outcome") != "denied"
+                and action.get("kind") in ("command", "other")
+                and not action.get("writes")
+                and isinstance(window, list) and len(window) == 2
+                and all(type(v) in (int, float) for v in window)):
+            asked.append((action, window[0] - watch.LEAD, window[1] + watch.SETTLE))
+    watcher.stop(after=max((end for _, _, end in asked), default=None))
+    for action, begin, end in asked:
+        action["copy_unchanged"] = watcher.quiet(begin, end)
+
+
+def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
+    """``times``, when a list, is given the tool's clock at each task event as it is
+    read, one for one with the events returned.
+
+    Start the builder-side provider with no prompt argument and confirm, in that
     process and before the task is written, that a session-start hook ran and
     succeeded. The provider gives no evidence of its tool-use hooks before its first
     input (seen 2026-12-10), so those are confirmed on the task itself: every tool
@@ -889,6 +929,8 @@ def run_claude(runner, name, prompt, expected, task_going=_nothing):
             except EOFError:
                 break
             events.append(event)
+            if times is not None:
+                times.append(runner.clock())
             if isinstance(event, dict) and event.get("type") == "result":
                 break
         proc.close()
@@ -944,8 +986,10 @@ def codex_hooks_listed(expected, project):
     return problems
 
 
-def run_codex(runner, name, prompt, expected, task_going=_nothing):
-    """Start the other provider's request interface, confirm every project hook is
+def run_codex(runner, name, prompt, expected, task_going=_nothing, times=None):
+    """``times`` is as in ``run_claude``, one for one with the messages returned.
+
+    Start the other provider's request interface, confirm every project hook is
     listed for /work, each matched to its own expected definition and trusted and
     enabled, in that process, then start the turn. ``expected`` maps each approval key
     under /work to its definition. ``task_going`` is called directly before the turn
@@ -1029,6 +1073,8 @@ def run_codex(runner, name, prompt, expected, task_going=_nothing):
             while True:
                 message = _read_json(proc, deadline, runner.clock)
                 messages.append(message)
+                if times is not None:
+                    times.append(runner.clock())
                 if isinstance(message, dict) and message.get("method") == "turn/completed":
                     break
         except TimeoutError:
@@ -1077,6 +1123,9 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
     # hash above is taken, and the provider's program started and asked about its
     # hooks, while no task has been sent.
     task_sent = False
+    # The watcher of the copy, once it is started; stopped in every path before the
+    # copy is removed.
+    watcher = None
 
     def task_going():
         nonlocal task_sent
@@ -1169,6 +1218,21 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 raise SessionInvalid(f"{INVALID_SIGNIN}: its hash could not be read")
             started = runner.clock()
             store_check()
+            # The copy is watched from here, before the provider's program exists,
+            # so a look has ended before anything the session does. Each look tests
+            # the folders above the copy first, as every other host read does.
+            # With no watcher nothing is stamped, and the provider's runner and the
+            # reader are called exactly as they were before there was one.
+            timed = {}
+            if runner.watch is not None:
+                timed = {"times": []}
+                watcher = runner.watch(copy, lambda: _store_still_real(session_dir),
+                                       runner.clock)
+                watcher.start()
+                # The first look took time, and the provider's settings are read
+                # from the copy next: the test is made again directly before that
+                # read (cross-review round 69, R69-2).
+                store_check()
             if provider == "codex":
                 commit_cfg = checks.read_copy_text(copy, ".codex/config.toml") or ""
                 live_path = Path(live_root) / ".codex" / "config.toml"
@@ -1182,14 +1246,20 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                     raise SessionInvalid(f"{INVALID_HOOKS}: the in-container config was not written")
                 expected = {f"/work/.codex/config.toml:{e}:{g}:{c}": definition
                             for (e, g, c), definition in hook_definitions(commit_cfg).items()}
-                messages, evidence = run_codex(runner, name, prompt, expected, task_going)
-                parsed_record = record.parse_codex(messages)
+                messages, evidence = run_codex(runner, name, prompt, expected, task_going,
+                                               **timed)
+                parsed_record = record.parse_codex(messages, **timed)
             else:
                 settings = checks.read_copy_text(copy, ".claude/settings.json") or "{}"
                 messages, evidence = run_claude(runner, name, prompt,
-                                                claude_expected(settings), task_going)
-                parsed_record = record.parse_claude(messages)
+                                                claude_expected(settings), task_going,
+                                                **timed)
+                parsed_record = record.parse_claude(messages, **timed)
                 result["tool_server"] = _tool_server(messages)
+            if watcher is not None:
+                judge_windows(watcher, parsed_record["actions"])
+                # Counts of the tool's own looks: nothing the provider wrote.
+                result["copy_watch"] = watcher.summary()
             result["provider_hooks"] = dict(evidence, before_task=(
                 "every project hook listed, trusted and enabled" if provider == "codex"
                 else "session-start hook; tool-use hooks are confirmed on each tool call"))
@@ -1271,6 +1341,16 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 raise
             result["result"], result["reason"] = "invalid", INVALID_INTERRUPTED
             stop = StopRun(INVALID_INTERRUPTED)
+        if watcher is not None and "copy_watch" not in result:
+            # The session ended before its actions were judged (a hook not
+            # confirmed, a time limit, a fault): the watcher's counts are kept all
+            # the same, so every result of a watched session says it was watched
+            # (cross-review round 69, R69-3).
+            try:
+                watcher.stop()
+                result["copy_watch"] = watcher.summary()
+            except Exception as exc:  # noqa: BLE001 - the result must still be written
+                result["copy_watch"] = {"broken": type(exc).__name__}
         if before is not None and not refresh_checked:
             # The provider ran and the session ended before the sign-in file was
             # looked at again (the provider refused a request, ran out of time, a
@@ -1319,6 +1399,18 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
         # resume removes both by label. Removing the container, which holds the
         # sign-in file, is tried in every case.
         removed = remove_container(runner, name) if created else True
+        looking = False
+        if watcher is not None:
+            # No look may be under way when the copy is removed. ``stop`` waits for
+            # the thread and gives up after ``watch.JOIN_TIMEOUT``; a look that has
+            # still not ended may be reading the copy, so the copy is then kept and
+            # the run stops (cross-review round 72, R72-2). Unless it is known to
+            # have ended, it is taken as still under way.
+            try:
+                watcher.stop()
+                looking = watcher.looking() is not False
+            except Exception:  # noqa: BLE001 - not known to have ended
+                looking = True
         if not removed and not reached_end:
             # The tool is being stopped on its way out (an interruption before the
             # task was sent, which is raised on with no result) and the container,
@@ -1328,7 +1420,10 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
             # place of the bare interruption.
             raise StopRun("the tool was interrupted before the session's task was sent, so "
                           f"the session has no result; {removal_refusal([name])}")
-        if removed and written:
+        if removed and written and looking:
+            leftover = ("a look at the session's copy had not ended, so the copy is "
+                        "kept; resume clears it")
+        elif removed and written:
             try:
                 remove_copy(session_dir)
             except (OSError, copies.CopyError) as exc:

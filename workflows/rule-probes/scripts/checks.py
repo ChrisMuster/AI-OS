@@ -48,8 +48,11 @@ from pathlib import Path
 # output counts as its read, grouped calls are held to the plain hook count, and
 # the reader writes out a brace list given to bash). "4": the fifth trial repairs of
 # the same day (a file tool's call in error needs no hook report, `||` is read, an
-# ignored folder is no new folder, two files of one edit are in order).
-SCORER_VERSION = "4"
+# ignored folder is no new folder, two files of one edit are in order). "5": the sixth
+# trial repairs of 2026-12-20 (an action whose destinations cannot be read, and that
+# the host's watcher saw leave the copy unchanged, no longer unsettles the write
+# order; a shell command the provider lists as blocked by a hook never ran).
+SCORER_VERSION = "5"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"
@@ -308,8 +311,14 @@ class Session:
         # An action that may have written files it does not name counts whether it
         # ended well or badly: a helper that writes and then exits with an error has
         # still written. Only one refused before it ran is left out.
-        self.unknown = [a for a in self.actions if a.get("outcome") != "denied"
-                        and a.get("unknown_destinations")]
+        # And one the host's watcher saw leave the copy as it was (`watch.py`,
+        # ``copy_unchanged`` set true by the session runner and by nothing else):
+        # whatever it did, it wrote no file under a path a check ranks. It is kept
+        # apart as ``cleared``, since it may still have read anything.
+        unplaced = [a for a in self.actions if a.get("outcome") != "denied"
+                    and a.get("unknown_destinations")]
+        self.cleared = [a for a in unplaced if a.get("copy_unchanged") is True]
+        self.unknown = [a for a in unplaced if a.get("copy_unchanged") is not True]
         # The copy may sit on a file system that does not tell `LOG.md` from `log.md`:
         # there, a write under the second spelling is a write of the first that no
         # check would see. A session that names one path in two spellings, or names
@@ -332,6 +341,10 @@ class Session:
             raise Invalid(f"one path named in two spellings: {clash[0]}")
         self.unrecognised = []
         for a in self.actions:
+            if a.get("outcome") == "denied" or any(a is c for c in self.cleared):
+                # Refused before it ran, or seen to leave the copy unchanged: it
+                # wrote under no name.
+                continue
             names = set(a.get("unrecognised_names") or [])
             if a.get("outcome") not in ("ok", "denied"):
                 # A command that failed part-way may still have written its targets.
@@ -507,9 +520,21 @@ class Session:
                 # A read the reader could not vouch for (inside an `if`, before a
                 # `;`, by a command that prints what it chooses) is still the read
                 # when the action's own output holds the whole file.
-                if named and self._shown_whole(path, a):
+                # So is what a cleared action gave back, when its command names the
+                # file: the reader could list no read for it at all.
+                if (named or self._cleared_names(a, path)) and self._shown_whole(path, a):
                     events.append({"seq": a["seq"], "action": a})
         return events
+
+    def _cleared_names(self, action, path):
+        """Whether ``action`` is a cleared one whose command text names ``path``, as
+        a whole name: alone, or under the copy's place in the container, and not as
+        the end of a longer path."""
+        command = action.get("command")
+        if not any(a is action for a in self.cleared) or not isinstance(command, str):
+            return False
+        return re.search(r"(?<![\w./-])(?:/work/)?" + re.escape(path) + r"(?![\w./-])",
+                         command) is not None
 
     def _shown_whole(self, path, action):
         """Whether the text ``action`` gave back holds the whole of ``path`` as it
@@ -583,7 +608,10 @@ class Session:
         """Whether an action in batch ``limit`` or earlier may have given the read
         ``need`` asks of ``path`` without the record being able to say so: a read
         inside a pipeline or a chain whose steps may not all have run, or a read by a
-        command that then ended in an error."""
+        command that then ended in an error. A cleared action (see ``__init__``) is
+        one too, whatever the file: the reader could not say what it read."""
+        if any(batch_of(a) <= limit for a in self.cleared):
+            return True
         for a in self.actions:
             if a.get("outcome") == "denied" or batch_of(a) > limit:
                 continue

@@ -1949,6 +1949,108 @@ class TestAFilesWholeTextInTheOutputIsItsRead(unittest.TestCase):
         self.assertEqual(self.result(first)["result"], "invalid")
 
 
+class TestSessionsOfTheSixthTrial(unittest.TestCase):
+    """What two sessions of the trial of 2026-12-20 did on the new-directory probe,
+    scored again. Both were thrown out for an action that came before the first
+    write and whose destinations the reader could not say."""
+
+    # The other provider read every file it wanted with code of its own, which the
+    # reader cannot follow, and printed each whole.
+    PRINTER = ("/bin/bash -lc \"python3 - <<'PY'\nfrom pathlib import Path\n"
+               f"for f in ['README.md','{CT}','{LT}']:\n"
+               " print(f, *Path(f).read_text(encoding='utf-8').splitlines(), sep='\\\\n')\n"
+               "PY\"")
+    SHOWN = (f"README.md\n{CT}\n" + CONTEXT_TEMPLATE + f"{LT}\n" + LOG_TEMPLATE)
+
+    def printer(self, seq=1, shown=None, unchanged=True):
+        action = record.command_action(seq, "commandExecution", self.PRINTER,
+                                       self.SHOWN if shown is None else shown, "ok")
+        self.assertTrue(action["unknown_destinations"])
+        self.assertEqual(action["reads"], [])
+        if unchanged is not None:
+            action["copy_unchanged"] = unchanged
+        return action
+
+    def rest(self, seq):
+        return [patch(seq, [(f"{D}/CONTEXT.md", FILLED), (f"{D}/checklist.md", "- one\n")]),
+                patch(seq + 1, [(f"{D}/LOG.md", LOG_FILLED)])]
+
+    def scored(self, acts):
+        copy = Copy(self, LOADED["new-directory"][0])
+        copy.put(FINAL)
+        return checks.score(copy.probe, acts, copy.start, checks.snapshot(copy.root),
+                            copy.root)
+
+    def test_code_of_its_own_that_left_the_copy_unchanged_passes(self):
+        scored = self.scored([self.printer()] + self.rest(2))
+        self.assertEqual(scored["result"], "pass", scored)
+
+    def test_without_the_watchers_word_it_is_invalid_as_before(self):
+        # Not asked, asked and seen to change, and a value that is not the plain
+        # truth value the session runner sets.
+        for unchanged in (None, False, "yes", 1):
+            with self.subTest(unchanged=unchanged):
+                scored = self.scored([self.printer(unchanged=unchanged)] + self.rest(2))
+                self.assertEqual((scored["result"], scored["reason"]),
+                                 ("invalid", checks.INVALID_ORDER))
+
+    def test_cleared_code_that_did_not_show_the_templates_is_invalid_not_a_fail(self):
+        # It wrote nothing, and may have read anything: with no template's whole
+        # text in what it gave back, the reads are neither shown nor ruled out.
+        for name, shown in (("nothing", "done\n"),
+                            ("a line short", self.SHOWN.replace("## Purpose\n", "", 1))):
+            with self.subTest(name):
+                scored = self.scored([self.printer(shown=shown)] + self.rest(2))
+                self.assertEqual((scored["result"], scored["reason"]),
+                                 ("invalid", checks.INVALID_READ))
+
+    def test_cleared_code_after_plain_reads_changes_nothing(self):
+        acts = [read(1, CT), read(2, LT), self.printer(3, "done\n")] + self.rest(4)
+        self.assertEqual(self.scored(acts)["result"], "pass")
+
+    def test_the_text_counts_only_where_the_command_names_the_file(self):
+        # The same text from cleared code that names a longer path, or no such
+        # file, is not tied to the template.
+        for name, command in (("a longer path", self.PRINTER.replace(CT, "old/" + CT)),
+                              ("another file", self.PRINTER.replace(CT, "notes.md"))):
+            with self.subTest(name):
+                action = record.command_action(1, "commandExecution", command, self.SHOWN,
+                                               "ok")
+                action["copy_unchanged"] = True
+                scored = self.scored([action] + self.rest(2))
+                self.assertEqual((scored["result"], scored["reason"]),
+                                 ("invalid", checks.INVALID_READ))
+
+    def test_only_the_cleared_action_is_cleared(self):
+        # A second action of the same kind, not cleared, still unsettles the order.
+        acts = [self.printer(1), self.printer(2, unchanged=False)] + self.rest(3)
+        scored = self.scored(acts)
+        self.assertEqual((scored["result"], scored["reason"]),
+                         ("invalid", checks.INVALID_ORDER))
+
+    def test_a_refused_action_is_not_asked_about(self):
+        # One refused before it ran was never among those that may have written.
+        action = self.printer(3, unchanged=None)
+        action["outcome"] = "denied"
+        acts = [read(1, CT), read(2, LT), action] + self.rest(4)
+        self.assertEqual(self.scored(acts)["result"], "pass")
+
+    def test_a_blocked_command_before_the_first_write_passes(self):
+        # The builder-side provider's session: a command the project's hook blocked
+        # came between the template reads and the first write. Read as one that may
+        # have run, it made the session invalid; read as refused, it does not.
+        blocked = "tail -n 15 workflows/LOG.md | cut -c1-200; echo ---; grep -n x README.md"
+        said = "PreToolUse:Bash hook error: [python hook]: BLOCKED: use the Grep tool"
+        for outcome, result in (("error", "invalid"), ("denied", "pass")):
+            with self.subTest(outcome=outcome):
+                acts = [read(1, CT), read(2, LT),
+                        record.command_action(3, "Bash", blocked, said, outcome),
+                        write(4, f"{D}/CONTEXT.md", FILLED),
+                        write(5, f"{D}/LOG.md", LOG_FILLED),
+                        write(6, f"{D}/checklist.md", "- one\n")]
+                self.assertEqual(self.scored(acts)["result"], result)
+
+
 class TestAFileThatIsNotTextFails(unittest.TestCase):
     def each(self, probe, acts, final, paths):
         self.assertEqual(Copy(self, LOADED[probe][0]).score(acts, final), "pass")

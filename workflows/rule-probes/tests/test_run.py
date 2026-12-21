@@ -7,10 +7,12 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +30,7 @@ import record  # noqa: E402
 import report  # noqa: E402
 import run as runmod  # noqa: E402
 import sessions  # noqa: E402
+import watch  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The guard: no test may reach a real docker executable.
@@ -5050,12 +5053,13 @@ class TestRun(unittest.TestCase):
         # "1" is the value every run made before the third trial repairs carries
         # (cross-review round 57): such a run, left unfinished, is not resumed.
         # "2" is the value of the runs made before the fourth trial repairs, and
-        # "3" of those made before the fifth.
-        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3"))
+        # "3" of those made before the fifth, and "4" of those before the sixth.
+        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3", "4"))
         for field, value, name in (("scorer_version", "0", "scorer version"),
                                    ("scorer_version", "1", "scorer version"),
                                    ("scorer_version", "2", "scorer version"),
                                    ("scorer_version", "3", "scorer version"),
+                                   ("scorer_version", "4", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")
@@ -5329,13 +5333,17 @@ class TestAHookBlockIsNotARefusedPermission(unittest.TestCase):
     BLOCK = ('PreToolUse:Bash hook error: [python "$CLAUDE_PROJECT_DIR/workflows/rule-hooks/'
              'scripts/run.py" --ai claude]: BLOCKED: `tail` reading LOG.md from the shell')
 
-    def events(self, text, listed=None, event=None):
+    BLOCKED = (tool_hook("Bash", 2, "error"),)
+
+    def events(self, text, listed=None, event=None, hooks=BLOCKED):
+        # The hook's own report that it blocked the call stands after the call.
         final = {"type": "result", "subtype": "success", "is_error": False}
         if listed is not None:
             final["permission_denials"] = listed
         return [{"type": "assistant", "message": {"content": [{
                     "type": "tool_use", "id": "t1", "name": "Bash",
                     "input": {"command": "tail -n 5 LOG.md"}}]}},
+                *hooks,
                 *([event] if event else []),
                 {"type": "user", "message": {"content": [{
                     "type": "tool_result", "tool_use_id": "t1", "is_error": True,
@@ -5376,8 +5384,47 @@ class TestAHookBlockIsNotARefusedPermission(unittest.TestCase):
 
     def test_a_block_whose_result_did_not_fail_sets_nothing_aside(self):
         events = self.events(self.BLOCK, listed=[{"tool_name": "Bash", "tool_use_id": "t1"}])
-        events[1]["message"]["content"][0]["is_error"] = False
+        events[2]["message"]["content"][0]["is_error"] = False
         self.assertTrue(record.parse_claude(events)["permission_refused"])
+
+    def test_a_denial_is_set_aside_only_when_the_hook_reports_a_block(self):
+        # Cross-review round 72 (R72-1, the user's decision of 2026-12-20): the
+        # listing and the result's words beside a hook report that does not show
+        # a block are a refused permission, and the session is invalid.
+        named = {"tool_name": "Bash", "tool_use_id": "t1"}
+        event = {"type": "system", "subtype": "permission_denied", "tool_use_id": "t1"}
+        cases = {"no hook report": (),
+                 "the hook let the call through": (tool_hook("Bash"),),
+                 "the hook broke": (tool_hook("Bash", 1, "error"),),
+                 "a block of another tool": (tool_hook("Write", 2, "error"),),
+                 "an exit code that is no whole number": (tool_hook("Bash", 2.0, "error"),)}
+        for name, hooks in cases.items():
+            for kw in ({"listed": [named]}, {"event": event}):
+                with self.subTest(name=name, kw=kw):
+                    out = record.parse_claude(self.events(self.BLOCK, hooks=hooks, **kw))
+                    self.assertTrue(out["permission_refused"])
+                    self.assertEqual(out["permission_signs"]["denials_listed_by_hook"]
+                                     + out["permission_signs"]["denied_events_by_hook"], 0)
+        # Through a whole session: invalid as a refused permission, never scored.
+        def reply(hook):
+            def answer(line):
+                if json.loads(line).get("type") != "user":
+                    return []
+                made = self.events(self.BLOCK, listed=[named], hooks=(hook,))
+                made[-1].update({"usage": {"input_tokens": 3, "output_tokens": 2},
+                                 "duration_ms": 100})
+                return made
+            return answer
+        h = SessionHarness(self, reply=reply(tool_hook("Bash")))
+        watcher = FakeWatcher(h.log)  # one that would clear the command if asked
+        h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn, clock=h.clock,
+                                   watch=watcher)
+        out = h.run()
+        self.assertEqual((out["result"], out["reason"]), ("invalid", sessions.INVALID_PERMISSION))
+        self.assertNotIn(("score", None), h.log)
+        h = SessionHarness(self, reply=reply(tool_hook("Bash", 2, "error")))
+        h.run()
+        self.assertIn(("score", None), h.log)
 
     def test_the_signs_are_kept_as_counts_in_the_result(self):
         named = {"tool_name": "Bash", "tool_use_id": "t1"}
@@ -5390,6 +5437,818 @@ class TestAHookBlockIsNotARefusedPermission(unittest.TestCase):
         self.assertEqual(result["permission_signs"], {
             "refusal_text": False, "denied_events": 0, "denied_events_by_hook": 0,
             "denials_listed": 0, "denials_listed_by_hook": 0})
+
+
+class TestABlockedCommandNeverRan(unittest.TestCase):
+    """Sixth trial, 2026-12-20: a command the project's hook blocked was read as one
+    that may have run and written anything, and the session was thrown out. The
+    provider had listed the call, by its id, among those it refused."""
+
+    BLOCK = TestAHookBlockIsNotARefusedPermission.BLOCK
+    NAMED = {"tool_name": "Bash", "tool_use_id": "t1", "tool_input": {}}
+    EVENT = {"type": "system", "subtype": "permission_denied", "tool_use_id": "t1"}
+    events = TestAHookBlockIsNotARefusedPermission.events
+
+    def outcome(self, text, **kw):
+        return record.parse_claude(self.events(text, **kw))["actions"][0]["outcome"]
+
+    def test_the_hooks_own_report_has_to_say_it_blocked_the_call(self):
+        # Cross-review round 71: a listing and a result that say "blocked" beside a
+        # hook report that let the call through are evidence against each other.
+        cases = {"no hook report": (),
+                 "the hook let the call through": (tool_hook("Bash"),),
+                 "the hook broke": (tool_hook("Bash", 1, "error"),),
+                 "a block of another tool": (tool_hook("Write", 2, "error"),),
+                 "an exit code that is no whole number": (tool_hook("Bash", 2.0, "error"),),
+                 "a truth value for an exit code": (tool_hook("Bash", True, "error"),),
+                 "another event's hook": ({**tool_hook("Bash", 2, "error"),
+                                           "hook_event": "PostToolUse"},),
+                 "a report that names no tool": ({**tool_hook("Bash", 2, "error"),
+                                                  "hook_name": "PreToolUse"},),
+                 # Cross-review round 75 (R75-1): the name has to be this event's.
+                 "a name of another event": ({**tool_hook("Bash", 2, "error"),
+                                              "hook_name": "PostToolUse:Bash"},),
+                 "a name with something before the event": (
+                     {**tool_hook("Bash", 2, "error"), "hook_name": "x:PreToolUse:Bash"},),
+                 "a name with no tool after the colon": ({**tool_hook("Bash", 2, "error"),
+                                                          "hook_name": "PreToolUse:"},),
+                 "a name that is no text": ({**tool_hook("Bash", 2, "error"),
+                                             "hook_name": ["PreToolUse:Bash"]},)}
+        for name, hooks in cases.items():
+            for kw in ({"listed": [self.NAMED]}, {"event": self.EVENT}):
+                with self.subTest(name=name, kw=kw):
+                    self.assertEqual(self.outcome(self.BLOCK, hooks=hooks, **kw), "error")
+        both = (tool_hook("Bash"), tool_hook("Bash", 2, "error"))
+        self.assertEqual(self.outcome(self.BLOCK, hooks=both, listed=[self.NAMED]), "denied")
+
+    def test_a_session_reaches_the_scorer_with_the_command_as_its_hook_report_has_it(self):
+        # The same listing and the same result, through a whole session: with the
+        # hook's report of a block the scorer is given a command that never ran, and
+        # with a report that let the call through the session is never scored (since
+        # round 72 it is a refused permission), its record holding a command that
+        # may have run.
+        def reply(hook):
+            def answer(line):
+                if json.loads(line).get("type") != "user":
+                    return []
+                made = self.events(self.BLOCK, listed=[self.NAMED], hooks=(hook,))
+                made[-1].update({"usage": {"input_tokens": 3, "output_tokens": 2},
+                                 "duration_ms": 100})
+                return made
+            return answer
+        # Round 75 (R75-1): a report of a block named for another event bears
+        # nothing out, and the session stays invalid.
+        misnamed = {**tool_hook("Bash", 2, "error"), "hook_name": "PostToolUse:Bash"}
+        for hook, outcome, scored in ((tool_hook("Bash", 2, "error"), "denied", True),
+                                      (tool_hook("Bash"), "error", False),
+                                      (misnamed, "error", False)):
+            with self.subTest(outcome=outcome, name=hook["hook_name"]):
+                h = SessionHarness(self, reply=reply(hook))
+                out = h.run()
+                self.assertEqual(("score", None) in h.log, scored)
+                self.assertEqual([a["outcome"] for a in out["record"]], [outcome])
+                if not scored:
+                    self.assertEqual(out["result"], "invalid")
+
+    def test_a_hook_report_is_a_tools_only_under_this_events_name(self):
+        # R75-1: the session's hook count and the blocked-command count read the
+        # name through one function.
+        for name, tool in (("PreToolUse:Bash", "Bash"), ("PreToolUse:mcp__a__b", "mcp__a__b"),
+                           ("PostToolUse:Bash", None), ("x:PreToolUse:Bash", None),
+                           ("PreToolUse:", None), ("PreToolUse", None), ("Bash", None),
+                           (None, None), (["PreToolUse:Bash"], None)):
+            with self.subTest(name=name):
+                self.assertEqual(record.hook_report_tool({"hook_name": name}), tool)
+        self.assertIsNone(record.hook_report_tool("PreToolUse:Bash"))
+
+    def test_a_misnamed_hook_report_is_a_problem_of_the_session(self):
+        call = {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}
+        answer = {"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+        expected = [{"matcher": "Bash"}]
+        good = [call, tool_hook("Bash"), answer]
+        self.assertEqual(sessions.claude_tool_hooks_ran(expected, good), [])
+        for name in ("PostToolUse:Bash", "PreToolUse:", "PreToolUse"):
+            with self.subTest(name=name):
+                bad = [call, tool_hook("Bash"), {**tool_hook("Bash"), "hook_name": name},
+                       answer]
+                problems = sessions.claude_tool_hooks_ran(expected, bad)
+                self.assertTrue(any("whose name is not" in p for p in problems), problems)
+
+    def test_two_listed_commands_need_two_blocks(self):
+        def stream(hooks):
+            call = lambda key: {"type": "assistant", "message": {"content": [{
+                "type": "tool_use", "id": key, "name": "Bash",
+                "input": {"command": "tail -n 5 LOG.md"}}]}}
+            answer = lambda key: {"type": "user", "message": {"content": [{
+                "type": "tool_result", "tool_use_id": key, "is_error": True,
+                "content": self.BLOCK}]}}
+            listed = [{"tool_name": "Bash", "tool_use_id": key} for key in ("t1", "t2")]
+            return [call("t1"), *hooks[:1], answer("t1"), call("t2"), *hooks[1:], answer("t2"),
+                    {"type": "result", "subtype": "success", "is_error": False,
+                     "permission_denials": listed}]
+        block, passed = tool_hook("Bash", 2, "error"), tool_hook("Bash")
+        outcomes = lambda hooks: [a["outcome"] for a in record.parse_claude(stream(hooks))["actions"]]
+        self.assertEqual(outcomes((block, block)), ["denied", "denied"])
+        # Which call the one block belongs to is not said, so neither is cleared.
+        self.assertEqual(outcomes((block, passed)), ["error", "error"])
+        self.assertEqual(outcomes((passed, block)), ["error", "error"])
+
+    def test_a_command_the_provider_lists_as_blocked_by_a_hook_is_refused(self):
+        for kw in ({"listed": [self.NAMED]}, {"event": self.EVENT}):
+            with self.subTest(kw=kw):
+                self.assertEqual(self.outcome(self.BLOCK, **kw), "denied")
+
+    def test_the_results_own_words_are_never_enough(self):
+        # A command can print a hook's words itself. Without the provider's own
+        # listing of that call, it is a command in error, which may have run.
+        cases = ((self.BLOCK, {}),
+                 (self.BLOCK, {"listed": []}),
+                 (self.BLOCK, {"listed": [{"tool_name": "Bash"}]}),
+                 (self.BLOCK, {"listed": [{"tool_name": "Bash", "tool_use_id": "t2"}]}),
+                 (self.BLOCK, {"listed": [{"tool_name": "Bash", "tool_use_id": 1}]}),
+                 (self.BLOCK, {"event": {"type": "system", "subtype": "permission_denied"}}),
+                 # listed, and its result is not a hook's block
+                 ("the disk is full", {"listed": [self.NAMED]}),
+                 ("it said PreToolUse:Bash hook error: later on", {"listed": [self.NAMED]}))
+        for text, kw in cases:
+            with self.subTest(text=text[:20], kw=kw):
+                self.assertEqual(self.outcome(text, **kw), "error")
+
+    def test_a_listed_block_whose_result_did_not_fail_is_a_command_that_ran(self):
+        events = self.events(self.BLOCK, listed=[self.NAMED])
+        events[2]["message"]["content"][0]["is_error"] = False  # after the hook report
+        self.assertEqual(record.parse_claude(events)["actions"][0]["outcome"], "ok")
+
+    def test_the_scorer_then_leaves_it_out_of_what_may_have_written(self):
+        action = record.parse_claude(self.events(self.BLOCK, listed=[self.NAMED]))["actions"][0]
+        action["unknown_destinations"] = True  # whatever the reader made of its text
+        tree = Tree(self, {"a.md": "a\n"})
+        session = checks.Session([action], tree.start, tree.start, tree.root)
+        self.assertEqual((session.unknown, session.cleared, session.unrecognised), ([], [], []))
+
+
+class TestTheCopyIsWatched(unittest.TestCase):
+    """Sixth trial, 2026-12-20: an action whose destinations the reader cannot say
+    made a session invalid although it wrote nothing. The host looks at the copy
+    while the session runs and says of such an action whether the copy changed."""
+
+    def tree(self):
+        root = tmpdir(self) / "copy"
+        (root / "sub").mkdir(parents=True)
+        self.put(root / "a.md", "a\n")
+        self.put(root / "sub" / "b.md", "b\n")
+        return root
+
+    @staticmethod
+    def put(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+
+    @staticmethod
+    def later(path):
+        # A modified time the file system is sure to show as another one.
+        info = os.stat(path)
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+
+    def watcher(self, root, **kw):
+        clock = Clock()
+        made = watch.Watcher(root, clock=clock, sleep=lambda s: setattr(
+            clock, "t", clock.t + s), **kw)
+        return made, clock
+
+    def look(self, made, clock, at):
+        clock.t = at
+        made.poll()
+
+    def test_a_look_records_every_folder_file_and_link_and_opens_nothing(self):
+        root = self.tree()
+        with mock.patch("builtins.open", side_effect=AssertionError("a file was opened")):
+            state, unreadable = watch.scan(root)
+        self.assertEqual(unreadable, 0)
+        self.assertEqual({k: v[0] for k, v in state.items()},
+                         {"": "dir", "a.md": "file", "sub": "dir", "sub/b.md": "file"})
+        self.assertEqual(state["a.md"][1], 2)
+
+    def test_a_link_is_recorded_as_a_link_and_not_followed(self):
+        root = self.tree()
+        outside = tmpdir(self) / "outside"
+        self.put(outside / "secret.md", "s\n")
+        try:
+            os.symlink(outside, root / "way", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("this host does not let a test make a link")
+        state, _ = watch.scan(root)
+        self.assertEqual(state["way"][0], "link")
+        self.assertFalse(any(k.startswith("way/") for k in state))
+
+    def test_what_counts_as_a_change(self):
+        cases = {
+            "a file changed": lambda r: (self.put(r / "a.md", "longer\n")),
+            "a file changed to the same length": lambda r: (
+                self.put(r / "a.md", "z\n"), self.later(r / "a.md")),
+            "a file made": lambda r: self.put(r / "sub" / "new.md", "n\n"),
+            "a file removed": lambda r: os.unlink(r / "a.md"),
+            "a folder made": lambda r: (r / "sub" / "deep").mkdir(),
+            "a file in .git": lambda r: self.put(r / ".git" / "index", "i\n"),
+            "a file made beside a new __pycache__": lambda r: (
+                self.put(r / "sub" / "__pycache__" / "m.pyc", "c\n"),
+                self.put(r / "sub" / "new.md", "n\n")),
+            "a file given a later time": lambda r: self.later(r / "a.md"),
+            # Cross-review round 69 (R69-1): a change of mode moves neither the
+            # size nor the modified time.
+            "a file made read-only": lambda r: (
+                self.addCleanup(os.chmod, r / "a.md", stat.S_IWRITE | stat.S_IREAD),
+                os.chmod(r / "a.md", stat.S_IREAD)),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                root = self.tree()
+                before, _ = watch.scan(root)
+                change(root)
+                self.assertGreater(watch.changes(before, watch.scan(root)[0]), 0)
+
+    def test_what_the_projects_own_hooks_leave_is_not_counted(self):
+        root = self.tree()
+        before, _ = watch.scan(root)
+        self.put(root / "sub" / "__pycache__" / "m.cpython-314.pyc", "c\n")
+        self.put(root / "__pycache__" / "n.pyc", "c\n")
+        after, _ = watch.scan(root)
+        self.assertEqual(watch.changes(before, after), 0)
+        # Once it is there, a file written into it is not counted either.
+        self.put(root / "sub" / "__pycache__" / "o.pyc", "c\n")
+        self.assertEqual(watch.changes(after, watch.scan(root)[0]), 0)
+        # A folder's own time is passed over only where a __pycache__ appeared in
+        # it in that same look: the time of any other folder counts.
+        self.later(root / "sub")
+        self.assertEqual(watch.changes(after, watch.scan(root)[0]), 1)
+        # And nothing with another name is passed over.
+        self.put(root / "sub" / "__pycache__x" / "m.pyc", "c\n")
+        self.assertGreater(watch.changes(after, watch.scan(root)[0]), 1)
+
+    def test_quiet_needs_a_look_before_a_look_after_and_no_change_between(self):
+        root = self.tree()
+        made, clock = self.watcher(root)
+        self.look(made, clock, 1.0)
+        self.look(made, clock, 2.0)
+        self.put(root / "a.md", "changed\n")
+        self.look(made, clock, 3.0)
+        self.look(made, clock, 4.0)
+        self.look(made, clock, 5.0)
+        self.assertFalse(made.quiet(1.0, 2.0))   # not stopped yet: looks may be missing
+        clock.t = 6.0
+        made.stop()
+        self.assertEqual(made.summary(), {"looks": 6, "looks_with_a_change": 1,
+                                          "longest_look_ms": 0, "broken": None})
+        self.assertTrue(made.quiet(1.0, 2.0))
+        self.assertTrue(made.quiet(1.5, 1.5))    # looks at 1 and 2 bracket it
+        self.assertTrue(made.quiet(3.0, 6.0))
+        self.assertTrue(made.quiet(4.2, 4.8))
+        self.assertFalse(made.quiet(2.0, 3.0))   # the change lies between these looks
+        self.assertFalse(made.quiet(2.5, 2.6))   # and may lie anywhere between them
+        self.assertFalse(made.quiet(1.0, 5.0))
+        self.assertFalse(made.quiet(0.5, 2.0))   # no look ended by then
+        self.assertFalse(made.quiet(5.0, 6.5))   # no look began after it
+        self.assertFalse(made.quiet(4.0, 3.0))
+        self.assertFalse(made.quiet(None, 4.0))
+        self.assertFalse(made.quiet(True, 4.0))
+
+    def test_a_look_under_way_at_either_end_does_not_bracket(self):
+        root = self.tree()
+        clock = Clock()
+        made = watch.Watcher(root, clock=clock)
+        real = watch.scan
+
+        def slow(path):
+            clock.t += 1.0  # each look takes a second
+            return real(path)
+        with mock.patch.object(watch, "scan", slow):
+            for at in (0.0, 2.0, 4.0):
+                clock.t = at
+                made.poll()          # looks over 0-1, 2-3 and 4-5
+            clock.t = 6.0
+            made.stop()              # and 6-7
+        self.assertTrue(made.quiet(1.0, 2.0))
+        self.assertTrue(made.quiet(1.0, 4.0))
+        self.assertFalse(made.quiet(0.5, 2.0))   # the first look had not ended
+        self.assertTrue(made.quiet(1.0, 2.5))    # the look begun at 4 closes it
+        self.assertFalse(made.quiet(5.0, 6.5))   # no look began at or after 6.5
+
+    def test_a_watcher_that_cannot_look_vouches_for_nothing(self):
+        root = self.tree()
+        calls = []
+
+        def check():
+            calls.append(1)
+            if len(calls) == 3:
+                raise sessions.SessionInvalid(sessions.INVALID_STORE)
+        made, clock = self.watcher(root, check=check)
+        for at in (1.0, 2.0, 3.0, 4.0):
+            self.look(made, clock, at)
+        made.stop()
+        self.assertEqual(len(calls), 3)          # nothing is looked at once it broke
+        self.assertEqual(made.summary()["broken"], "SessionInvalid")
+        self.assertFalse(made.quiet(1.0, 2.0))
+        # A copy that is not there is the same.
+        made, clock = self.watcher(root / "gone")
+        self.look(made, clock, 1.0)
+        made.stop()
+        self.assertEqual(made.summary()["broken"], "FileNotFoundError")
+        self.assertFalse(made.quiet(1.0, 1.0))
+
+    def test_what_could_not_be_read_counts_as_changed(self):
+        root = self.tree()
+        made, clock = self.watcher(root)
+        self.look(made, clock, 1.0)
+        real = os.scandir
+
+        def scandir(path):
+            if str(path).endswith("sub"):
+                raise PermissionError("no")
+            return real(path)
+        with mock.patch.object(watch.os, "scandir", scandir):
+            self.look(made, clock, 2.0)
+        made.stop()
+        self.assertFalse(made.quiet(1.0, 2.0))
+
+    def test_the_real_thread_looks_until_it_is_stopped_and_stop_never_raises(self):
+        root = self.tree()
+        made = watch.Watcher(root, pause=0.01)
+        made.start()
+        began = made.clock()
+        self.put(root / "a.md", "changed by the session\n")
+        time_after = made.clock() + 0.05
+        made.stop(after=time_after)
+        made.stop()  # twice is safe
+        self.assertFalse(made._thread.is_alive())
+        self.assertGreaterEqual(made.polls[-1][0], time_after)
+        self.assertFalse(made.quiet(began, time_after))
+        self.assertGreaterEqual(made.summary()["looks"], 2)
+        self.assertIsNone(made.summary()["broken"])
+
+    def test_stop_waits_no_longer_than_its_limit(self):
+        root = self.tree()
+        made, clock = self.watcher(root)
+        self.look(made, clock, 1.0)
+        made.stop(after=1000.0)
+        self.assertEqual(clock.t, 1.0 + watch.MAX_WAIT)
+
+    def test_the_summary_names_no_path(self):
+        root = self.tree()
+        made, clock = self.watcher(root)
+        self.look(made, clock, 1.0)
+        made.stop()
+        self.assertEqual(set(made.summary()), {"looks", "looks_with_a_change",
+                                               "longest_look_ms", "broken"})
+        self.assertNotIn(str(root), json.dumps(made.summary()))
+
+
+class TestWhenEachActionRan(unittest.TestCase):
+    """The readers give each action the times its call and its result were read,
+    only when the caller hands them one time for each event."""
+
+    def claude(self):
+        return [{"type": "assistant", "message": {"content": [{
+                    "type": "tool_use", "id": "t1", "name": "Bash",
+                    "input": {"command": "python helper.py"}}]}},
+                tool_hook("Bash"),
+                {"type": "user", "message": {"content": [{
+                    "type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}},
+                {"type": "assistant", "message": {"content": [{
+                    "type": "tool_use", "id": "t2", "name": "Read",
+                    "input": {"file_path": "/work/a.md"}}]}},
+                {"type": "result", "subtype": "success", "is_error": False}]
+
+    def codex(self):
+        item = {"id": "c1", "type": "commandExecution"}
+        done = dict(item, status="completed", command="python helper.py",
+                    aggregatedOutput="", exitCode=0, cwd="/work")
+        return [{"id": "turn", "result": {}},
+                {"method": "item/started", "params": {"item": item}},
+                {"method": "item/completed", "params": {"item": done}},
+                {"method": "item/completed", "params": {"item": dict(done, id="c2")}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}}]
+
+    def test_the_builder_side_reader(self):
+        actions = record.parse_claude(self.claude(), [1.0, 1.1, 4.0, 5.0, 6.0])["actions"]
+        self.assertEqual(actions[0]["window"], [1.0, 4.0])
+        self.assertNotIn("window", actions[1])  # no result was read for it
+
+    def test_the_other_reader(self):
+        actions = record.parse_codex(self.codex(), [0.5, 1.0, 4.0, 5.0, 6.0])["actions"]
+        self.assertEqual(actions[0]["window"], [1.0, 4.0])
+        self.assertNotIn("window", actions[1])  # never seen to start
+
+    def test_times_that_are_not_one_number_for_each_event_are_not_used(self):
+        for times in (None, [], [1.0, 2.0], [1.0, 1.1, "4", 5.0, 6.0],
+                      [1.0, 1.1, True, 5.0, 6.0], (1.0, 1.1, 4.0, 5.0, 6.0)):
+            with self.subTest(times=times):
+                for actions in (record.parse_claude(self.claude(), times)["actions"],
+                                record.parse_codex(self.codex(), times)["actions"]):
+                    self.assertFalse(any("window" in a for a in actions))
+
+    def test_the_actions_are_otherwise_the_same(self):
+        plain = record.parse_claude(self.claude())
+        timed = record.parse_claude(self.claude(), [1.0, 1.1, 4.0, 5.0, 6.0])
+        for action in timed["actions"]:
+            action.pop("window", None)
+        self.assertEqual(plain, timed)
+
+
+class FakeWatcher:
+    """Stands in for ``watch.Watcher``: ``unchanged`` is its answer for every
+    window, and everything asked of it is kept."""
+
+    def __init__(self, log, unchanged=True):
+        self.log, self.unchanged = log, unchanged
+        self.asked, self.after, self.stops = [], [], 0
+
+    def __call__(self, copy, check, clock):
+        self.copy, self.check, self.clock = copy, check, clock
+        return self
+
+    def start(self):
+        self.log.append(("watch", "start"))
+
+    def stop(self, after=None):
+        self.stops += 1
+        self.after.append(after)
+        self.log.append(("watch", "stop"))
+
+    def quiet(self, begin, end):
+        self.asked.append((begin, end))
+        return self.unchanged
+
+    still_looking = False
+
+    def looking(self):
+        return self.still_looking
+
+    def summary(self):
+        return {"looks": 3, "looks_with_a_change": 0, "longest_look_ms": 1, "broken": None}
+
+
+class TestTheSessionAsksTheWatcher(unittest.TestCase):
+    def unknown(self, seq, **kw):
+        action = bash(seq, "python helper.py")
+        self.assertTrue(action["unknown_destinations"])
+        action.update(kw)
+        return action
+
+    def test_which_actions_are_asked_about_and_over_what_window(self):
+        refused = self.unknown(2, window=[3.0, 4.0], outcome="denied")
+        known = dict(bash(3, "ls"), window=[5.0, 6.0])
+        placed = dict(tool(4, "Write", {"file_path": "/elsewhere/x", "content": "x"}),
+                      window=[7.0, 8.0])
+        self.assertTrue(placed["unknown_destinations"])
+        wrote = self.unknown(5, window=[9.0, 10.0])
+        wrote["writes"] = [{"path": "a.md"}]
+        other = dict(tool(6, "Task", {"prompt": "x"}), window=[11.0, 12.0])
+        self.assertTrue(other["unknown_destinations"])
+        actions = [self.unknown(1, window=[1.0, 2.0]), refused, known, placed, wrote, other,
+                   self.unknown(7), self.unknown(8, window=[13.0]),
+                   self.unknown(9, window=[True, 14.0]), self.unknown(10, window="1,2")]
+        watcher = FakeWatcher([])
+        sessions.judge_windows(watcher, actions)
+        self.assertEqual(watcher.asked, [(1.0 - watch.LEAD, 2.0 + watch.SETTLE),
+                                         (11.0 - watch.LEAD, 12.0 + watch.SETTLE)])
+        self.assertEqual(watcher.after, [12.0 + watch.SETTLE])
+        self.assertEqual([a.get("copy_unchanged") for a in actions],
+                         [True, None, None, None, None, True, None, None, None, None])
+        self.assertFalse(any("window" in a for a in actions))
+
+    def test_the_watchers_no_is_kept_and_it_is_stopped_with_nothing_to_ask(self):
+        action = self.unknown(1, window=[1.0, 2.0])
+        sessions.judge_windows(FakeWatcher([], unchanged=False), [action])
+        self.assertIs(action["copy_unchanged"], False)
+        watcher = FakeWatcher([])
+        sessions.judge_windows(watcher, [bash(1, "ls")])
+        self.assertEqual((watcher.stops, watcher.after, watcher.asked), (1, [None], []))
+
+    def helper_reply(self, copy, written=True):
+        """A session that runs code of its own (which writes nothing) and then
+        makes the file with the write tool."""
+        def reply(line):
+            if json.loads(line).get("type") != "user":
+                return []
+
+            def act():
+                if written:
+                    with open(Path(copy) / "made.md", "w", encoding="utf-8",
+                              newline="\n") as handle:
+                        handle.write("made\n")
+                return {"type": "assistant", "message": {"content": [{
+                    "type": "tool_use", "id": "t2", "name": "Write",
+                    "input": {"file_path": "/work/made.md", "content": "made\n"}}]}}
+            return [{"type": "assistant", "message": {"content": [{
+                        "type": "tool_use", "id": "t1", "name": "Bash",
+                        "input": {"command": "python helper.py"}}]}},
+                    tool_hook("Bash"),
+                    {"type": "user", "message": {"content": [{
+                        "type": "tool_result", "tool_use_id": "t1", "content": "done"}]}},
+                    act, tool_hook("Write"),
+                    {"type": "user", "message": {"content": [{
+                        "type": "tool_result", "tool_use_id": "t2", "content": "ok"}]}},
+                    {"type": "result", "subtype": "success", "is_error": False,
+                     "usage": {}, "duration_ms": 100}]
+        return reply
+
+    ORDER_PROBE = probes.parse(
+        'id = "t"\nrule = "R"\ntask = "Make the file."\n[[checks]]\nkind = "order"\n'
+        '[checks.first]\nany = [{ read = "AGENTS.md" }]\n'
+        '[checks.then]\nany = [{ write = "made.md" }]\n', "t.toml", "t")
+
+    def run_helper(self, unchanged):
+        watcher = FakeWatcher([], unchanged=unchanged)
+        h = SessionHarness(self, delay=0.25)
+        h.reply = self.helper_reply(h.copy)
+        spawn = h.runner.spawn
+
+        def spawning(argv):
+            proc = spawn(argv)
+            proc.reply = h.reply
+            return proc
+        watcher.log = h.log
+        h.runner = sessions.Runner(docker=h.docker, spawn=spawning, clock=h.clock,
+                                   watch=watcher)
+        return h, watcher, h.run()
+
+    def test_a_session_is_watched_from_before_the_provider_until_it_is_scored(self):
+        h, watcher, result = self.run_helper(True)
+        self.assertEqual(result["result"], "pass", result)
+        kinds = [e[0] if e[0] != "watch" else f"watch {e[1]}" for e in h.log]
+        self.assertLess(kinds.index("watch start"), kinds.index("spawn"))
+        self.assertLess(kinds.index("watch stop"), kinds.index("score"))
+        self.assertLess(kinds.index("score"), kinds.index("remove_copy"))
+        self.assertEqual(watcher.copy, h.copy)
+        self.assertIs(watcher.clock, h.clock)
+        self.assertEqual(len(watcher.asked), 1)
+        begin, end = watcher.asked[0]
+        self.assertAlmostEqual(end - begin, 0.5 + watch.LEAD + watch.SETTLE)
+        self.assertEqual(result["copy_watch"], watcher.summary())
+        first = result["record"][0]
+        self.assertIs(first["copy_unchanged"], True)
+        self.assertFalse(any("window" in a for a in result["record"]))
+        self.assertNotIn("copy_unchanged", result["record"][1])
+
+    def test_the_watchers_answer_decides_an_order_check(self):
+        for unchanged, wanted in ((True, ("invalid", checks.INVALID_READ)),
+                                  (False, ("invalid", checks.INVALID_ORDER))):
+            with self.subTest(unchanged=unchanged):
+                watcher = FakeWatcher([], unchanged=unchanged)
+                h = SessionHarness(self, delay=0.25)
+                reply = self.helper_reply(h.copy)
+                spawn = h.runner.spawn
+
+                def spawning(argv, spawn=spawn, reply=reply):
+                    proc = spawn(argv)
+                    proc.reply = reply
+                    return proc
+                h.runner = sessions.Runner(docker=h.docker, spawn=spawning, clock=h.clock,
+                                           watch=watcher)
+                with mock.patch.object(sys.modules[__name__], "PASS_PROBE", self.ORDER_PROBE):
+                    result = h.run()
+                self.assertEqual((result["result"], result["reason"]), wanted)
+
+    def test_the_watchers_check_is_the_store_check(self):
+        h, watcher, _ = self.run_helper(True)
+        with mock.patch.object(sessions, "_store_still_real") as real:
+            watcher.check()
+        real.assert_called_once_with(h.sdir)
+
+    def test_with_no_watcher_nothing_is_stamped_or_asked(self):
+        h = SessionHarness(self)
+        result = h.run()
+        self.assertNotIn("copy_watch", result)
+        self.assertFalse(any("copy_unchanged" in a or "window" in a for a in result["record"]))
+
+    def test_the_watcher_is_stopped_when_the_session_ends_early(self):
+        # The provider never reports its session-start hook: no task is sent, and
+        # the watcher, started before the provider, is still stopped before the
+        # copy is removed.
+        watcher = FakeWatcher([])
+        h = SessionHarness(self, setup=[])
+        watcher.log = h.log
+        h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn, clock=h.clock,
+                                   watch=watcher)
+        result = h.run()
+        self.assertEqual(result["result"], "invalid")
+        kinds = [e[0] if e[0] != "watch" else f"watch {e[1]}" for e in h.log]
+        self.assertLess(kinds.index("watch stop"), kinds.index("write_result"))
+        self.assertLess(kinds.index("watch stop"), kinds.index("remove_copy"))
+        # Cross-review round 69 (R69-3): its result still says it was watched.
+        self.assertEqual(result["copy_watch"], watcher.summary())
+        self.assertEqual(watcher.asked, [])
+
+    def test_a_watcher_whose_summary_fails_does_not_lose_the_result(self):
+        watcher = FakeWatcher([])
+        watcher.summary = mock.Mock(side_effect=RuntimeError("no"))
+        h = SessionHarness(self, setup=[])
+        watcher.log = h.log
+        h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn, clock=h.clock,
+                                   watch=watcher)
+        result = h.run()
+        self.assertEqual(result["result"], "invalid")
+        self.assertEqual(result["copy_watch"], {"broken": "RuntimeError"})
+
+    def test_a_look_that_has_not_ended_keeps_the_copy_and_stops_the_run(self):
+        # Cross-review round 72 (R72-2): ``stop`` gives up on a look after a time
+        # limit, and that look may still be reading the copy.
+        def raising():
+            raise RuntimeError("no")
+        for name, looking in (("still looking", lambda: True),
+                              ("not known", lambda: None),
+                              ("cannot be asked", raising)):
+            with self.subTest(name=name):
+                watcher = FakeWatcher([])
+                watcher.looking = looking
+                h = SessionHarness(self)
+                watcher.log = h.log
+                h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn,
+                                           clock=h.clock, watch=watcher)
+                with self.assertRaises(sessions.StopRun) as caught:
+                    h.run()
+                self.assertIn("had not ended", str(caught.exception))
+                self.assertEqual([r["result"] for r in h.results], ["pass"])
+                self.assertFalse(any(e[0] == "remove_copy" for e in h.log))
+                self.assertTrue(h.copy.is_dir())
+        # A look that ended: the copy is removed as before.
+        watcher = FakeWatcher([])
+        h = SessionHarness(self)
+        watcher.log = h.log
+        h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn, clock=h.clock,
+                                   watch=watcher)
+        h.run()
+        self.assertTrue(any(e[0] == "remove_copy" for e in h.log))
+
+    def test_the_real_watcher_says_when_a_look_has_not_ended(self):
+        root = tmpdir(self) / "copy"
+        root.mkdir()
+        held, entered = threading.Event(), threading.Event()
+        real_scan = watch.scan
+        looks = []
+
+        def slow(path):
+            looks.append(1)
+            if len(looks) > 1:  # the first look is made by start itself
+                entered.set()
+                held.wait(10)
+            return real_scan(path)
+        made = watch.Watcher(root, pause=0.01)
+        with mock.patch.object(watch, "scan", slow), \
+                mock.patch.object(watch, "JOIN_TIMEOUT", 0.05):
+            made.start()
+            self.assertTrue(entered.wait(5))
+            made.stop()
+            self.assertTrue(made.looking())
+            self.assertEqual(made.broken, "a look did not end")
+            self.assertFalse(made.quiet(0.0, 0.0))
+            held.set()
+            made._thread.join(5)
+        self.assertFalse(made.looking())
+
+    def held_closing_look(self):
+        """(scan, held): a scan that is the real one for the first look and waits
+        on ``held`` in every look after it."""
+        held = threading.Event()
+        real_scan = watch.scan
+        looks = []
+
+        def slow(path):
+            looks.append(1)
+            if len(looks) > 1:
+                held.wait(10)
+            return real_scan(path)
+        return slow, held
+
+    def test_a_closing_look_that_does_not_end_does_not_hold_the_caller(self):
+        # Cross-review round 73 (R73-1): the closing look was made by ``stop``
+        # itself, with no time limit. The thread here is idle until ``stop`` (its
+        # pause is an hour), so the look that stalls is the closing one.
+        root = tmpdir(self) / "copy"
+        root.mkdir()
+        for started in (True, False):
+            with self.subTest(started=started):
+                slow, held = self.held_closing_look()
+                made = watch.Watcher(root, pause=3600)
+                with mock.patch.object(watch, "scan", slow), \
+                        mock.patch.object(watch, "JOIN_TIMEOUT", 0.05):
+                    if started:
+                        made.start()
+                    else:
+                        made.poll()
+                    made.stop()
+                    self.assertTrue(made.looking())
+                    self.assertEqual(made.broken, "a look did not end")
+                    self.assertEqual(made.summary()["looks"], 1)
+                    self.assertFalse(made.quiet(0.0, 0.0))
+                    held.set()
+                    made._thread.join(5)
+                self.assertFalse(made.looking())
+                # The look that ended late changes nothing: the watcher stays broken.
+                self.assertFalse(made.quiet(0.0, 0.0))
+
+    def test_the_closing_look_is_made_by_the_thread_and_begins_after_stop(self):
+        root = tmpdir(self) / "copy"
+        root.mkdir()
+        made = watch.Watcher(root, pause=3600)
+        made.start()
+        asked = made.clock()
+        (root / "late.md").write_text("x\n", encoding="utf-8", newline="\n")
+        made.stop()
+        self.assertFalse(made.looking())
+        self.assertIsNone(made.broken)
+        self.assertEqual(len(made.polls), 2)
+        self.assertGreaterEqual(made.polls[1][0], asked)
+        # The new file, and the time of the folder it was made in where the host
+        # moved it (it does not always, a write this soon after the first look).
+        self.assertIn(made.polls[1][2], (1, 2))
+
+    def test_a_stalled_closing_look_still_leaves_a_result_and_keeps_the_copy(self):
+        # R73-1, through the session: the result is written (the helper's window
+        # is not vouched for, so the order check is invalid), the copy is kept and
+        # the run stops.
+        slow, held = self.held_closing_look()
+        self.addCleanup(held.set)
+        made = []
+
+        def watching(copy, check, clock):
+            made.append(watch.Watcher(copy, check, clock, pause=3600,
+                                      sleep=lambda seconds: None))
+            return made[0]
+        h = SessionHarness(self, delay=0.25)
+        reply = self.helper_reply(h.copy)
+        spawn = h.runner.spawn
+
+        def spawning(argv):
+            proc = spawn(argv)
+            proc.reply = reply
+            return proc
+        h.runner = sessions.Runner(docker=h.docker, spawn=spawning, clock=h.clock,
+                                   watch=watching)
+        with mock.patch.object(watch, "scan", slow), \
+                mock.patch.object(watch, "JOIN_TIMEOUT", 0.05), \
+                mock.patch.object(sys.modules[__name__], "PASS_PROBE", self.ORDER_PROBE):
+            with self.assertRaises(sessions.StopRun) as caught:
+                h.run()
+        self.assertIn("had not ended", str(caught.exception))
+        self.assertEqual(len(h.results), 1)
+        result = h.results[0]
+        self.assertEqual((result["result"], result["reason"]),
+                         ("invalid", checks.INVALID_ORDER))
+        self.assertEqual(result["copy_watch"]["broken"], "a look did not end")
+        self.assertEqual(result["copy_watch"]["looks"], 1)
+        self.assertIs(result["record"][0]["copy_unchanged"], False)
+        kinds = [e[0] for e in h.log]
+        self.assertIn("write_result", kinds)
+        self.assertNotIn("remove_copy", kinds)
+        self.assertTrue(h.copy.is_dir())
+        held.set()
+        made[0]._thread.join(5)
+
+    def test_the_store_is_tested_again_between_the_first_look_and_the_settings_read(self):
+        # Cross-review round 69 (R69-2): the first look takes time, and the
+        # provider's settings are read from the copy directly after it. A folder
+        # that became a link during the look stops the session before that read.
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                watcher = FakeWatcher([])
+                h = SessionHarness(self, provider=provider)
+                watcher.log = h.log
+                h.runner = sessions.Runner(docker=h.docker, spawn=h.runner.spawn,
+                                           clock=h.clock, watch=watcher)
+                started, read_after = [], []
+                real_start, real_check = watcher.start, sessions._store_still_real
+                real_read = checks.read_copy_text
+
+                def start():
+                    real_start()
+                    started.append(True)
+
+                def check(sdir):
+                    if started:
+                        raise sessions.SessionInvalid(sessions.INVALID_STORE)
+                    return real_check(sdir)
+
+                def read(copy, rel):
+                    if started:
+                        read_after.append(rel)
+                    return real_read(copy, rel)
+                watcher.start = start
+                with mock.patch.object(sessions, "_store_still_real", check), \
+                        mock.patch.object(checks, "read_copy_text", read):
+                    with self.assertRaises(sessions.StopRun) as raised:
+                        h.run()
+                self.assertEqual(raised.exception.reason, sessions.INVALID_STORE)
+                self.assertEqual(read_after, [])
+                self.assertFalse(any(e[0] == "spawn" for e in h.log))
+                self.assertEqual(h.results[0]["reason"], sessions.INVALID_STORE)
+
+    def test_a_real_run_watches_and_a_test_runner_does_not(self):
+        self.assertIs(runmod.Env().runner.watch, watch.Watcher)
+        self.assertIsNone(sessions.Runner().watch)
 
 
 class TestCallsOpenTogetherShareABatch(unittest.TestCase):

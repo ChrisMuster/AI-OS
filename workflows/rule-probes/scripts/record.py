@@ -1817,13 +1817,46 @@ def _counts(usage):
             if isinstance(k, str) and type(v) is int and v >= 0}
 
 
-def parse_claude(events):
+def _stamps(times, count):
+    """``times`` when it is one number for each of ``count`` events, else None."""
+    if (isinstance(times, list) and len(times) == count
+            and all(type(t) in (int, float) for t in times)):
+        return times
+    return None
+
+
+_HOOK_REPORT_PREFIX = "PreToolUse:"
+
+
+def hook_report_tool(event):
+    """The tool a tool-use hook report is for, or None. The report's name has to be
+    ``PreToolUse:`` and then the tool, with nothing else: a name with another
+    event before the colon, or with no tool after it, is no tool's report
+    (cross-review round 75, R75-1: the text after any colon was taken, so a report
+    named for another event could bear out a block). The session's hook count and
+    the blocked-command count both ask here, so neither can read a name the other
+    refuses."""
+    name = event.get("hook_name") if isinstance(event, dict) else None
+    if not isinstance(name, str) or not name.startswith(_HOOK_REPORT_PREFIX):
+        return None
+    return name[len(_HOOK_REPORT_PREFIX):] or None
+
+
+def parse_claude(events, times=None):
     """Tool calls that were open at the same time may have run together, so they
     share a ``batch``: the scorer never orders events inside one batch. A call opens
     a new batch only when every call before it has its result. (The trial of
     2026-12-17 showed calls made together arriving as one event each, so the event
-    a call arrives in says nothing about what ran beside it.)"""
+    a call arrives in says nothing about what ran beside it.)
+
+    ``times`` is the caller's clock at each event as it was read, one for one with
+    ``events``. Given that, each action whose call and result were both read holds
+    a ``window``: when the event with its call was read, and when the event with
+    its result was."""
+    times = _stamps(times, len(events))
     calls, results, order, batch_of = {}, {}, [], {}
+    # The place in ``events`` of each call and of each result.
+    called_at, answered_at = {}, {}
     open_ids, batch_number = set(), 0
     # What the provider said of each refusal, for the three signs below.
     said_refused, events_denied, listed = False, [], None
@@ -1838,7 +1871,7 @@ def parse_claude(events):
     # that the record does not show, so the record is not complete.
     muddled = False
     message_index = 0
-    for event in events:
+    for position, event in enumerate(events):
         if not isinstance(event, dict):
             # A line that could not be read, or is not an event at all, may have
             # been a tool call: it is never skipped as if it were nothing.
@@ -1883,6 +1916,7 @@ def parse_claude(events):
                         continue
                     calls[block.get("id")] = (block.get("name", ""), block.get("input") or {})
                     order.append(block.get("id"))
+                    called_at[block.get("id")] = position
                     if not open_ids:
                         batch_number += 1
                     open_ids.add(block.get("id"))
@@ -1906,6 +1940,7 @@ def parse_claude(events):
                         continue
                     results[block.get("tool_use_id")] = (_text_of(block.get("content")),
                                                          block.get("is_error") is True)
+                    answered_at[block.get("tool_use_id")] = position
                     open_ids.discard(block.get("tool_use_id"))
                     if block.get("is_error") is True and _NO_PERMISSION.search(
                             _text_of(block.get("content"))):
@@ -1955,6 +1990,8 @@ def parse_claude(events):
         if call_id not in results:
             action["outcome"] = "no_result"
         action["batch"] = first_seq.setdefault(batch_of[call_id], seq)
+        if times is not None and call_id in answered_at:
+            action["window"] = [times[called_at[call_id]], times[answered_at[call_id]]]
         actions.append(action)
     # A call the project's own hook blocked is the rule at work, not a permission
     # nobody could grant, and is scored. The provider may still count it among its
@@ -1965,10 +2002,52 @@ def parse_claude(events):
     # One that names no call, or any other call, is a refusal as before.
     blocked = {call_id for call_id, (text, is_error) in results.items()
                if is_error and _HOOK_BLOCK.match(text or "")}
+    # The hook's own reports have to agree (cross-review rounds 71 and 72, R71-1 and
+    # R72-1; the second on the user's decision of 2026-12-20): a listing and a
+    # result that say "blocked" beside a hook report that says the call was let
+    # through are evidence against each other. A report names the tool and not the
+    # call, so this is held by count: a tool's calls are taken as blocked by a hook
+    # only when that tool has at least as many tool-use hook reports that ended in
+    # a block (exit code 2, a whole number) as it has calls the provider names as
+    # refused whose failed result begins as a block. With fewer, none of that
+    # tool's is: each such denial is a refused permission, which makes the session
+    # invalid, and each such command stays one in error that may have run. A
+    # stream with no hook reports at all therefore sets nothing aside.
+    blocks = {}
+    for event in events:
+        if (isinstance(event, dict) and event.get("type") == "system"
+                and event.get("subtype") == "hook_response"
+                and event.get("hook_event") == "PreToolUse"
+                and type(event.get("exit_code")) is int and event["exit_code"] == 2):
+            tool = hook_report_tool(event)
+            if tool is not None:
+                blocks[tool] = blocks.get(tool, 0) + 1
+    tool_of = {call_id: action.get("tool") for action, call_id in zip(actions, order)}
+    claimed = {entry["tool_use_id"] for entry in list(listed or []) + events_denied
+               if isinstance(entry, dict) and isinstance(entry.get("tool_use_id"), str)
+               and entry["tool_use_id"] in blocked}
+    wanted = {}
+    for call_id in claimed:
+        wanted[tool_of.get(call_id)] = wanted.get(tool_of.get(call_id), 0) + 1
+    named = {call_id for call_id in claimed
+             if blocks.get(tool_of.get(call_id), 0) >= wanted[tool_of.get(call_id)]}
 
     def by_hook(entry):
         return (isinstance(entry, dict) and isinstance(entry.get("tool_use_id"), str)
-                and entry["tool_use_id"] in blocked)
+                and entry["tool_use_id"] in named)
+    # A shell command in error is otherwise one that may have run (see
+    # ``_claude_action``): its error text is its own output, and proves nothing. The
+    # one case that does is the provider itself naming the call, by its id, among
+    # the calls it refused, where that call's result is a tool-use hook's block and
+    # the hook's reports bear it out as above: a hook that blocks a call does so
+    # before the call runs, and the listing is the provider's, which no command's
+    # output can write. Such a command never ran (seen at the trial of 2026-12-20:
+    # a blocked command read as one that may have written anything made the
+    # session invalid). The result's text alone is never enough.
+    for action, call_id in zip(actions, order):
+        if (call_id in named and action["kind"] == "command"
+                and action["outcome"] == "error"):
+            action["outcome"] = "denied"
     signs = {"refusal_text": said_refused,
              "denied_events": len(events_denied),
              "denied_events_by_hook": sum(1 for e in events_denied if by_hook(e)),
@@ -2161,10 +2240,14 @@ def _codex_envelope(message):
     return ("result" in message) != ("error" in message)
 
 
-def parse_codex(messages):
+def parse_codex(messages, times=None):
     """Actions are ordered by when each item started. Items whose started-to-completed
     spans overlap may have run together, so every item in a chain of overlapping spans
-    shares one ``batch``: the scorer never orders events inside one batch."""
+    shares one ``batch``: the scorer never orders events inside one batch.
+
+    ``times`` is as in ``parse_claude``: given it, each action whose item was seen
+    to start and to complete holds a ``window`` of the two times those were read."""
+    times = _stamps(times, len(messages))
     started, completed, order, span = set(), {}, [], {}
     tokens, final, usage_limit, unparsed, elapsed = {}, False, False, 0, None
     failed = False
@@ -2242,6 +2325,8 @@ def parse_codex(messages):
             batch = action["seq"]
         group_end = max(group_end, end)
         action["batch"] = batch
+        if times is not None and item_id in started and end is not None:
+            action["window"] = [times[begin], times[end]]
         actions.append(action)
     # Every tool item needs both its start and its completion. One completed with no
     # start has no established position (its span above begins at its completion), so
