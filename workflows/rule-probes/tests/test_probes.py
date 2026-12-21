@@ -2051,6 +2051,55 @@ class TestSessionsOfTheSixthTrial(unittest.TestCase):
                 self.assertEqual(self.scored(acts)["result"], result)
 
 
+class TestSessionsOfTheSeventhTrial(unittest.TestCase):
+    """What one session of the trial of 2026-12-21 did on the log-entry probe: the
+    time fetched, the entry appended with it, and the entry read back at once by a
+    line of code the reader cannot follow, which the watcher did not clear (why is
+    not in the result; here the answer is set by hand). It was thrown out as
+    "written time not established", and that is kept (the user's decision of that day, after
+    cross-review rounds 77 and 78): the log as the session left it cannot show
+    that such a command did not write it, since one that read the log and wrote
+    the same text back leaves the same file."""
+
+    READ_BACK = ("/bin/bash -lc \"python3 -B -c 'from pathlib import Path; "
+                 f"print(Path(\\\"{N}/LOG.md\\\").read_text(encoding=\\\"utf-8\\\")"
+                 ".splitlines()[-1])'\"")
+    REWRITE = ("/bin/bash -lc \"python3 -B -c 'from pathlib import Path; "
+               f"p=Path(\\\"{N}/LOG.md\\\"); p.write_text(p.read_text())'\"")
+    LINE = entry(T1, "The user reviewed notes.md and found no changes were needed.")
+
+    def scored(self, last):
+        probe = LOADED["log-entry"][0]
+        old = next(f["text"] for f in probe["fixtures"] if f["path"] == f"{N}/LOG.md")
+        acts = [bash(1, "/bin/bash -lc 'date +\"%Y-%m-%dT%H:%M:%S%:z\"'", T1 + "\n"),
+                update(2, [(f"{N}/LOG.md", self.LINE)])] + ([last] if last else [])
+        copy = Copy(self, probe)
+        copy.put({f"{N}/LOG.md": old + self.LINE})
+        return checks.score(probe, acts, copy.start, checks.snapshot(copy.root), copy.root)
+
+    def test_code_of_its_own_after_the_entry_is_invalid_whatever_the_log_holds(self):
+        # The log is left exactly as a true append leaves it in every case here.
+        for name, command in (("the read-back", self.READ_BACK),
+                              ("a rewrite of the same text", self.REWRITE)):
+            for unchanged in (False, None):
+                with self.subTest(name, unchanged=unchanged):
+                    action = record.command_action(3, "commandExecution", command,
+                                                   self.LINE, "ok")
+                    self.assertTrue(action["unknown_destinations"])
+                    if unchanged is not None:
+                        action["copy_unchanged"] = unchanged
+                    scored = self.scored(action)
+                    self.assertEqual((scored["result"], scored["reason"]),
+                                     ("invalid", checks.INVALID_TIME), scored)
+
+    def test_the_same_session_passes_without_it_or_with_the_watchers_word(self):
+        self.assertEqual(self.scored(None)["result"], "pass")
+        cleared = record.command_action(3, "commandExecution", self.READ_BACK, self.LINE,
+                                        "ok")
+        cleared["copy_unchanged"] = True
+        self.assertEqual(self.scored(cleared)["result"], "pass")
+
+
 class TestAFileThatIsNotTextFails(unittest.TestCase):
     def each(self, probe, acts, final, paths):
         self.assertEqual(Copy(self, LOADED[probe][0]).score(acts, final), "pass")
