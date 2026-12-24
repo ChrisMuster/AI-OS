@@ -27,6 +27,17 @@ project is a link or a junction (``refuse_links``): a write through one would la
 outside the project. Every later write of a result, the manifest or a log entry makes
 the same test first.
 
+The run tries to save the provider's task events for a session beside its result,
+cleaned of sign-in values (``stream_path``, written through ``write_json`` like a
+result). It tries only where the provider's runner returned its events and the
+sign-in file was read again and found unchanged, and the save can fail, so a result
+may have no stream beside it: the result's ``stream`` field says which, ``None`` for
+no attempt, ``kept`` true for a saved file, ``kept`` false for an attempt that
+failed (``sessions.run_session`` and ``sessions.keep_stream``). A stream is no
+result: resume goes by result files alone, and a stream found for a session about to
+be run is removed first (``clear_stream``), since it is from an attempt that left no
+result.
+
 Every real run appends a ``started`` entry and a ``completed`` or ``failed`` entry to
 the workflow's LOG.md. ``--dry-run``, ``--image-command`` and argument errors write
 nothing. The tool never builds or pulls an image and never passes a flag that allows
@@ -39,6 +50,7 @@ import os
 import re
 import secrets
 import sys
+import time
 import tomllib
 from datetime import datetime
 from pathlib import Path
@@ -127,7 +139,9 @@ def write_json(path, root, data):
     """Write through a temporary file and a rename, so a file that is there is
     replaced whole. A path that is a link, or sits under one below ``root``, is
     refused before and after its folder is made. The temporary file is made new:
-    anything already at its name, a link included, is refused, not written through."""
+    anything already at its name, a link included, is refused, not written through.
+    A write that fails tries to remove its temporary file; where that is refused
+    the file stays and the fault raised carries ``part_file_left``."""
     path = Path(path)
     refuse_links(path, root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,10 +151,51 @@ def write_json(path, root, data):
     # a dangling link makes the link's target.
     if os.path.lexists(temporary) or copies._is_link(temporary):
         raise OutputRefused(f"refusing to write over what is already there: {temporary}")
-    with open(temporary, "x", encoding="utf-8", newline="\n") as handle:
-        json.dump(data, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(temporary, path)
+    handle = open(temporary, "x", encoding="utf-8", newline="\n")
+    # From here the temporary file is this call's own. If the write, the close or
+    # the rename fails, its removal is tried, so that a write that failed (for want
+    # of room, or because the rename was refused) does not leave a part file
+    # holding the room the next write needs: a session's stream is large, and its
+    # result is written after it. The removal can be refused too; the file then
+    # stays, and the fault raised says so (see below).
+    try:
+        try:
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+        finally:
+            handle.close()
+        os.replace(temporary, path)
+    except BaseException as exc:
+        # The removal is tried more than once, since what refused the rename (a
+        # sharing violation on Windows) may refuse the removal too for a moment.
+        # If the file is still there, the fault that is raised again says so
+        # (``part_file_left``), so the caller can record that a file was left
+        # and it does not go unreported (cross-review round 87, R87-2).
+        if not _remove_temporary(temporary):
+            try:
+                exc.part_file_left = True
+            except Exception:  # noqa: BLE001 - a fault that takes no attribute
+                pass
+        raise
+
+
+REMOVE_TRIES = 3
+REMOVE_WAIT = 0.1
+
+
+def _remove_temporary(temporary):
+    """Remove a temporary file of this module's own making, trying again after a
+    short wait when the removal is refused. True when nothing is left at its name."""
+    for attempt in range(REMOVE_TRIES):
+        try:
+            os.remove(temporary)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt + 1 < REMOVE_TRIES:
+                time.sleep(REMOVE_WAIT)
+    return not os.path.lexists(temporary)
 
 
 def read_json(path):
@@ -158,6 +213,23 @@ def manifest_path(results_dir, run_id):
 
 def result_path(results_dir, run_id, session_id):
     return Path(results_dir) / f"{run_id}--{session_id}.json"
+
+
+def stream_path(results_dir, run_id, session_id):
+    """Where a session's raw provider events are kept, beside its result. A session
+    id ends in a number, so this name is no session's result and no run's manifest."""
+    return Path(results_dir) / f"{run_id}--{session_id}.stream.json"
+
+
+def clear_stream(path, root):
+    """Remove a stream file left at ``path``. Called for a session about to be run,
+    which has no result: a stream found for it is from an attempt that wrote its
+    stream and never its result, and left in place it would stand beside the new
+    attempt's result as if it were that attempt's. Nothing is removed through a
+    link."""
+    refuse_links(path, root)
+    if os.path.lexists(path):
+        os.remove(path)
 
 
 def load_results(results_dir, run_id, session_ids):
@@ -271,6 +343,12 @@ def _run_sessions(env, manifest, loaded, todo, run_id):
             signin = sessions.host_signin_path(ai, env.home).read_bytes()
         except OSError as exc:
             return f"the sign-in file for {ai} could not be read ({type(exc).__name__})"
+        spath = stream_path(env.results_dir, run_id, session_id)
+        try:
+            clear_stream(spath, env.root)
+        except (OSError, OutputRefused) as exc:
+            return (f"a stream file left by an earlier attempt at session {session_id} "
+                    f"could not be removed ({type(exc).__name__})")
         try:
             copy = env.make_copy(env.root, manifest["commit"], probe, run_id, session_id,
                                  base=env.copies_base)
@@ -291,6 +369,10 @@ def _run_sessions(env, manifest, loaded, todo, run_id):
                            write_result=lambda r: write_json(
                                result_path(env.results_dir, run_id, session_id),
                                env.root, r),
+                           write_stream=lambda events, spath=spath: write_json(
+                               spath, env.root,
+                               {"run_id": run_id, "session_id": session_id,
+                                "events": events}),
                            base_result=base)
         except sessions.StopRun as stop:
             return stop.reason

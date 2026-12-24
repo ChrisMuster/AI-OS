@@ -2294,6 +2294,10 @@ class SessionHarness:
                 self.log.append(("score", None))
                 return checks.score(*a)
             kw["score"] = scoring
+        # Only a test that sets one hands the session a stream writer: every other
+        # session is run exactly as it was before there was one.
+        if getattr(self, "write_stream", None) is not None:
+            kw["write_stream"] = self.write_stream
         return sessions.run_session(
             runner=self.runner, probe=PASS_PROBE, provider=self.provider, copy=self.copy,
             session_dir=self.sdir, run_id="r1", session_id="t--claude--1",
@@ -5714,6 +5718,48 @@ class TestTheCopyIsWatched(unittest.TestCase):
         self.assertFalse(made.quiet(4.0, 3.0))
         self.assertFalse(made.quiet(None, 4.0))
         self.assertFalse(made.quiet(True, 4.0))
+        # The same windows, by their reason.
+        self.assertEqual(made.verdict(1.0, 2.0), watch.UNCHANGED)
+        self.assertEqual(made.verdict(2.0, 3.0), watch.CHANGED)
+        self.assertEqual(made.verdict(2.5, 2.6), watch.CHANGED)
+        self.assertEqual(made.verdict(1.0, 5.0), watch.CHANGED)
+        self.assertEqual(made.verdict(0.5, 2.0), watch.NO_LOOK_BEFORE)
+        self.assertEqual(made.verdict(5.0, 6.5), watch.NO_LOOK_AFTER)
+        self.assertEqual(made.verdict(0.5, 6.5), watch.NO_LOOK_BEFORE)  # the first asked
+        self.assertEqual(made.verdict(4.0, 3.0), watch.NO_WINDOW)
+        self.assertEqual(made.verdict(None, 4.0), watch.NO_WINDOW)
+        self.assertEqual(made.verdict(True, 4.0), watch.NO_WINDOW)
+        # One look of no length at a window of no length brackets nothing.
+        self.assertEqual(made.verdict(1.0, 1.0), watch.NOT_BRACKETED)
+        self.assertFalse(made.quiet(1.0, 1.0))
+
+    def test_quiet_and_the_verdict_never_disagree(self):
+        root = self.tree()
+        made, clock = self.watcher(root)
+        windows = [(a / 2, b / 2) for a in range(0, 16) for b in range(0, 16)]
+        windows += [(None, 1.0), (1.0, "2"), (True, 2.0)]
+
+        def agree():
+            for begin, end in windows:
+                word = made.verdict(begin, end)
+                self.assertIn(word, watch.VERDICTS)
+                self.assertIs(made.quiet(begin, end), word == watch.UNCHANGED,
+                              (begin, end, word))
+        self.look(made, clock, 1.0)
+        self.look(made, clock, 2.0)
+        self.assertEqual(made.verdict(1.0, 2.0), watch.NOT_STOPPED)
+        agree()
+        self.put(root / "a.md", "changed\n")
+        self.look(made, clock, 3.0)
+        self.look(made, clock, 5.0)
+        clock.t = 6.0
+        made.stop()
+        agree()
+        self.assertTrue(any(made.quiet(*w) for w in windows))
+        made.broken = "OSError"
+        self.assertEqual(made.verdict(1.0, 2.0), watch.BROKEN)
+        agree()
+        self.assertFalse(any(made.quiet(*w) for w in windows))
 
     def test_a_look_under_way_at_either_end_does_not_bracket(self):
         root = self.tree()
@@ -5859,10 +5905,14 @@ class TestWhenEachActionRan(unittest.TestCase):
 
 class FakeWatcher:
     """Stands in for ``watch.Watcher``: ``unchanged`` is its answer for every
-    window, and everything asked of it is kept."""
+    window (``answer``, when given, is the verdict itself), and everything asked of
+    it is kept."""
 
-    def __init__(self, log, unchanged=True):
+    NO_ANSWER = object()
+
+    def __init__(self, log, unchanged=True, answer=NO_ANSWER):
         self.log, self.unchanged = log, unchanged
+        self.answer = answer
         self.asked, self.after, self.stops = [], [], 0
 
     def __call__(self, copy, check, clock):
@@ -5877,9 +5927,11 @@ class FakeWatcher:
         self.after.append(after)
         self.log.append(("watch", "stop"))
 
-    def quiet(self, begin, end):
+    def verdict(self, begin, end):
         self.asked.append((begin, end))
-        return self.unchanged
+        if self.answer is not self.NO_ANSWER:
+            return self.answer
+        return watch.UNCHANGED if self.unchanged else watch.CHANGED
 
     still_looking = False
 
@@ -5917,15 +5969,66 @@ class TestTheSessionAsksTheWatcher(unittest.TestCase):
         self.assertEqual(watcher.after, [12.0 + watch.SETTLE])
         self.assertEqual([a.get("copy_unchanged") for a in actions],
                          [True, None, None, None, None, True, None, None, None, None])
+        # The reason is kept for exactly the actions asked about, and no other.
+        self.assertEqual([a.get("copy_watch_reason") for a in actions],
+                         [watch.UNCHANGED, None, None, None, None, watch.UNCHANGED,
+                          None, None, None, None])
+        self.assertEqual(["copy_watch_reason" in a for a in actions],
+                         ["copy_unchanged" in a for a in actions])
         self.assertFalse(any("window" in a for a in actions))
 
     def test_the_watchers_no_is_kept_and_it_is_stopped_with_nothing_to_ask(self):
         action = self.unknown(1, window=[1.0, 2.0])
         sessions.judge_windows(FakeWatcher([], unchanged=False), [action])
         self.assertIs(action["copy_unchanged"], False)
+        self.assertEqual(action["copy_watch_reason"], watch.CHANGED)
         watcher = FakeWatcher([])
         sessions.judge_windows(watcher, [bash(1, "ls")])
         self.assertEqual((watcher.stops, watcher.after, watcher.asked), (1, [None], []))
+
+    def test_each_verdict_is_kept_as_the_reason_and_only_unchanged_clears(self):
+        for word in watch.VERDICTS:
+            with self.subTest(word=word):
+                action = self.unknown(1, window=[1.0, 2.0])
+                watcher = FakeWatcher([], answer=word)
+                sessions.judge_windows(watcher, [action])
+                self.assertEqual(len(watcher.asked), 1)   # asked once, not twice
+                self.assertIs(action["copy_unchanged"], word == watch.UNCHANGED)
+                self.assertEqual(action["copy_watch_reason"], word)
+        self.assertEqual(len(set(watch.VERDICTS)), len(watch.VERDICTS))
+        self.assertEqual(watch.VERDICTS.count(watch.UNCHANGED), 1)
+
+    def test_an_answer_that_is_no_verdict_clears_nothing_and_is_not_kept(self):
+        # Anything but one of the fixed words: a truth value (what ``quiet`` gave),
+        # a word of another spelling, text that could hold a path, nothing at all.
+        for answer in (True, 1, False, None, "Unchanged", "unchanged ", "/work/a.md",
+                       ["unchanged"], b"unchanged"):
+            with self.subTest(answer=answer):
+                action = self.unknown(1, window=[1.0, 2.0])
+                sessions.judge_windows(FakeWatcher([], answer=answer), [action])
+                self.assertIs(action["copy_unchanged"], False)
+                self.assertIsNone(action["copy_watch_reason"])
+
+    def test_the_real_watchers_reasons_reach_the_record_and_the_scorer_ignores_them(self):
+        # The scorer reads ``copy_unchanged`` alone: the same record scores the same
+        # with the reason there, changed or taken away.
+        action = self.unknown(1, window=[1.0, 2.0])
+        sessions.judge_windows(FakeWatcher([], unchanged=True), [action])
+        root = tmpdir(self)
+        empty = checks.snapshot(root)
+
+        def cleared(item):
+            return len(checks.Session([item], empty, empty, root).cleared)
+        self.assertEqual(cleared(dict(action)), 1)
+        for reason in (watch.CHANGED, None, "anything"):
+            self.assertEqual(cleared(dict(action, copy_watch_reason=reason)), 1)
+        self.assertEqual(cleared({k: v for k, v in action.items()
+                                  if k != "copy_watch_reason"}), 1)
+        # And the reason alone clears nothing.
+        self.assertEqual(cleared(dict(action, copy_unchanged=False,
+                                      copy_watch_reason=watch.UNCHANGED)), 0)
+        self.assertEqual(cleared({k: v for k, v in dict(
+            action, copy_watch_reason=watch.UNCHANGED).items() if k != "copy_unchanged"}), 0)
 
     def helper_reply(self, copy, written=True):
         """A session that runs code of its own (which writes nothing) and then
@@ -6636,6 +6739,474 @@ class TestLabelsInASignInFileAreNotSecrets(unittest.TestCase):
                         self.assertEqual(out["result"], "invalid")
                         self.assertIn("sign-in value", out["reason"])
                         self.assertNotIn(shown, json.dumps(out["record"]))
+
+
+class TestTheStreamIsKept(unittest.TestCase):
+    """The tool tries to save the provider's task events, as its runner returned
+    them, beside the result, and only where the sign-in file was read again and
+    found unchanged. The save can fail: the result's ``stream`` is ``None`` where
+    none was tried, says ``kept`` true where the writer worked, and ``kept`` false
+    with the kind of fault where it did not (and ``part_file_left`` where a
+    temporary file stayed). The events are cleaned of sign-in values in text as a
+    result is, and of sign-in numbers given as numbers, which a result is not.
+    Most tests here use a writer that works; the ones that do not say so."""
+
+    TOKEN = "sk-fake-0123456789ab"   # the sign-in value the harness hands a session
+    FRESH = "sk-refreshed-value-9876543210"
+
+    def harness(self, **kw):
+        h = SessionHarness(self, **kw)
+        h.streams = []
+
+        def write_stream(events):
+            h.log.append(("write_stream", len(events)))
+            h.streams.append(events)
+        h.write_stream = write_stream
+        return h
+
+    def echoing(self, h, text):
+        """Make every tool result of the builder-side stand-in print ``text``."""
+        inner = h.runner.spawn
+
+        def spawn(argv):
+            proc = inner(argv)
+            reply = proc.reply
+
+            def echo(line):
+                out = []
+                for item in reply(line):
+                    if isinstance(item, dict):
+                        for block in (item.get("message") or {}).get("content") or []:
+                            if isinstance(block, dict) and block.get("type") == "tool_result":
+                                block["content"] = text
+                    out.append(item)
+                return out
+            proc.reply = echo
+            return proc
+        h.runner.spawn = spawn
+
+    def test_a_scored_session_keeps_its_events_before_its_result_is_written(self):
+        # The other provider's stand-in runs a command and makes no file, so its
+        # session is scored a fail: the save is tried for a scored session either way,
+        # and here the writer works.
+        for provider, scored, kinds in (
+                ("claude", "pass", ["assistant", "system", "user", "result"]),
+                ("codex", "fail", [None, "item/started", "item/completed",
+                                   "turn/completed"])):
+            with self.subTest(provider=provider):
+                h = self.harness(provider=provider)
+                out = h.run()
+                self.assertEqual(out["result"], scored, out)
+                self.assertEqual(len(h.streams), 1)
+                events = h.streams[0]
+                self.assertEqual([e.get("type") if provider == "claude" else e.get("method")
+                                  for e in events], kinds)
+                self.assertEqual(out["stream"], {"kept": True, "events": len(kinds),
+                                                 "redacted": 0})
+                self.assertIs(h.results[0]["stream"]["kept"], True)
+                order = [e[0] for e in h.log]
+                self.assertLess(order.index("write_stream"), order.index("write_result"))
+                self.assertLess(order.index("write_result"), order.index("remove_copy"))
+                # What is written can be written as JSON, whole.
+                self.assertEqual(json.loads(json.dumps(events)), events)
+
+    def test_with_no_writer_nothing_is_kept_and_the_result_says_so(self):
+        h = SessionHarness(self)
+        out = h.run()
+        self.assertEqual(out["result"], "pass")
+        self.assertIsNone(out["stream"])
+        self.assertIn("stream", h.results[0])
+
+    def test_a_signin_value_the_provider_printed_is_cleaned_out_of_the_stream(self):
+        h = self.harness()
+        self.echoing(h, f"token {self.TOKEN} shown")
+        out = h.run()
+        # The session is invalid for the value in its record, as before; its
+        # stream is saved (the writer here works), cleaned, and says how many
+        # values were taken out.
+        self.assertEqual(out["result"], "invalid")
+        self.assertIn("sign-in value", out["reason"])
+        self.assertEqual(len(h.streams), 1)
+        text = json.dumps(h.streams[0])
+        self.assertNotIn(self.TOKEN, text)
+        self.assertIn("[REDACTED]", text)
+        self.assertIs(out["stream"]["kept"], True)
+        self.assertGreaterEqual(out["stream"]["redacted"], 1)
+        self.assertNotIn(self.TOKEN, json.dumps(h.results))
+
+    def test_a_refreshed_signin_keeps_no_stream(self):
+        for provider in ("claude", "codex"):
+            with self.subTest(provider=provider):
+                h = self.harness(provider=provider)
+                if provider == "claude":
+                    self.echoing(h, f"token {self.FRESH}")
+                h.docker.hash_values = ["h1", "h2"]
+                with self.assertRaises(sessions.StopRun):
+                    h.run()
+                self.assertEqual(h.streams, [])
+                self.assertNotIn("write_stream", [e[0] for e in h.log])
+                out = h.results[0]
+                self.assertEqual(out["reason"], sessions.INVALID_REFRESHED)
+                self.assertIsNone(out["stream"])
+                self.assertNotIn(self.FRESH, json.dumps(h.results))
+
+    def unreadable_after(self, h, good):
+        """The sign-in file's hash is read ``good`` times and then cannot be."""
+        h.docker.hash_values = ["h1"] * good + [None]
+        real = h.docker.__call__
+
+        def docker(args, *a, **kw):
+            if "sha256sum" in list(args) and h.docker.hash_values[0] is None:
+                h.docker.calls.append(list(args))
+                return SimpleNamespace(returncode=1, stdout="", stderr="gone")
+            return real(args, *a, **kw)
+        h.runner.docker = docker
+
+    def test_a_signin_file_that_cannot_be_read_again_keeps_no_stream(self):
+        h = self.harness()
+        self.unreadable_after(h, 1)
+        with self.assertRaises(sessions.StopRun):
+            h.run()
+        self.assertEqual(h.streams, [])
+        self.assertIsNone(h.results[0]["stream"])
+        self.assertTrue(h.results[0]["signin_refreshed"])
+
+    def test_a_fault_of_the_tools_own_after_the_task_keeps_the_stream_when_the_file_held(self):
+        # The reader meets something it was not written for: the session is invalid
+        # and the run stops, and the save of the stream, which shows what it met,
+        # is tried (and works here), but only once the sign-in file has been read
+        # again and found as it was.
+        cases = {"unchanged": (["h1", "h1"], True), "changed": (["h1", "h2"], False)}
+        for name, (hashes, kept) in cases.items():
+            with self.subTest(name=name):
+                h = self.harness()
+                h.docker.hash_values = list(hashes)
+                with mock.patch.object(record, "parse_claude", side_effect=RuntimeError("x")):
+                    with self.assertRaises(sessions.StopRun):
+                        h.run()
+                out = h.results[0]
+                self.assertEqual(out["result"], "invalid")
+                self.assertEqual(len(h.streams), 1 if kept else 0)
+                if kept:
+                    self.assertIn(sessions.INVALID_INTERNAL, out["reason"])
+                    self.assertEqual(out["stream"], {"kept": True, "events": 4, "redacted": 0})
+                else:
+                    self.assertEqual(out["reason"], sessions.INVALID_REFRESHED)
+                    self.assertIsNone(out["stream"])
+        h = self.harness()
+        self.unreadable_after(h, 1)
+        with mock.patch.object(record, "parse_claude", side_effect=RuntimeError("x")):
+            with self.assertRaises(sessions.StopRun):
+                h.run()
+        self.assertEqual(h.streams, [])
+        self.assertIsNone(h.results[0]["stream"])
+
+    def test_a_session_whose_runner_raised_has_no_stream(self):
+        # No session-start hook reported: the task is never sent and the runner
+        # returns no events.
+        h = self.harness(setup=[])
+        out = h.run()
+        self.assertEqual(out["result"], "invalid")
+        self.assertFalse(h.task_written())
+        self.assertEqual(h.streams, [])
+        self.assertIsNone(out["stream"])
+
+    def test_a_stream_that_cannot_be_written_costs_the_session_nothing(self):
+        for fault in (OSError(28, "No space left on device"), TypeError("not JSON"),
+                      runmod.OutputRefused("a link")):
+            with self.subTest(fault=type(fault).__name__):
+                h = self.harness()
+
+                def failing(events, fault=fault):
+                    h.log.append(("write_stream", len(events)))
+                    raise fault
+                h.write_stream = failing
+                out = h.run()
+                self.assertEqual(out["result"], "pass")
+                self.assertEqual(out["stream"], {"kept": False,
+                                                 "fault": type(fault).__name__})
+                self.assertEqual(h.results[0]["stream"], out["stream"])
+                self.assertNotIn("No space", json.dumps(h.results))
+                self.assertIn("remove_copy", [e[0] for e in h.log])
+
+    def test_an_interruption_while_the_stream_is_written_is_one_of_the_results_writing(self):
+        h = self.harness()
+
+        def interrupted(events):
+            raise KeyboardInterrupt
+        h.write_stream = interrupted
+        with self.assertRaises(sessions.StopRun) as caught:
+            h.run()
+        self.assertIn(sessions.UNWRITTEN_RESULT, str(caught.exception))
+        self.assertEqual(h.results, [])
+        self.assertTrue(h.copy.is_dir())
+        self.assertTrue((h.sdir / copies.UNRECORDED).is_file())
+
+    def test_keep_stream_counts_and_names_only_the_kind_of_a_fault(self):
+        got = []
+        events = [{"a": f"x {self.TOKEN} y {self.TOKEN}"}, {self.TOKEN: 1}, "plain"]
+        self.assertEqual(sessions.keep_stream(events, [self.TOKEN], got.append),
+                         {"kept": True, "events": 3, "redacted": 3})
+        self.assertEqual(got, [[{"a": "x [REDACTED] y [REDACTED]"}, {"[REDACTED]": 1},
+                                "plain"]])
+        self.assertEqual(events[0]["a"], f"x {self.TOKEN} y {self.TOKEN}")  # not changed
+
+        def refuse(cleaned):
+            raise OSError(f"cannot write {self.TOKEN}")
+        self.assertEqual(sessions.keep_stream(events, [self.TOKEN], refuse),
+                         {"kept": False, "fault": "OSError"})
+
+    def test_a_number_from_the_sign_in_file_is_cleaned_out_of_the_saved_file(self):
+        # Cross-review round 87 (R87-1): the sign-in file's numbers are listed
+        # by their digits, and the provider may give one back as a number.
+        signin = {"account_id": 12345678, "ratio": 1234.5, "flag": True,
+                  "tokens": {"access_token": self.TOKEN}}
+        secrets = record.secret_values(signin)
+        self.assertIn("12345678", secrets)
+        self.assertIn("1234.5", secrets)
+        events = [{"id": 12345678, "deep": [{"n": 12345678}, 1234.5, True, 1],
+                   "text": f"account 12345678 token {self.TOKEN}",
+                   "other": 123456789, "near": 12345678.5}]
+        base = tmpdir(self)
+        path = base / "s.stream.json"
+        kept = sessions.keep_stream(
+            events, secrets,
+            lambda cleaned: runmod.write_json(path, base, {"events": cleaned}))
+        self.assertEqual(kept, {"kept": True, "events": 1, "redacted": 5})
+        text = path.read_text(encoding="utf-8")
+        for value in ("12345678,", "12345678\n", "12345678 ", "1234.5", self.TOKEN):
+            self.assertNotIn(value, text)
+        saved = runmod.read_json(path)["events"][0]
+        self.assertEqual(saved["id"], "[REDACTED]")
+        self.assertEqual(saved["deep"], [{"n": "[REDACTED]"}, "[REDACTED]", True, 1])
+        self.assertEqual(saved["text"], "account [REDACTED] token [REDACTED]")
+        # A number that only begins with the value, and a truth value, are left.
+        self.assertEqual(saved["other"], 123456789)
+        self.assertEqual(saved["near"], 12345678.5)
+        self.assertEqual(events[0]["id"], 12345678)  # the session's own list is not changed
+
+
+class TestTheStreamFile(unittest.TestCase):
+    """``run.py``'s side: where a stream goes when its save works, that a stale
+    one is cleared, and what a write that fails leaves: no part file where its
+    temporary file can be removed, and where it cannot (the removal refused each
+    of ``REMOVE_TRIES`` times) a ``.tmp`` file that the fault, and a stream's
+    answer, say was left."""
+
+    def test_the_name_is_no_results_and_no_manifests(self):
+        base = Path("results")
+        for sid in ("log-entry--claude--1", "new-directory--codex--12"):
+            self.assertRegex(sid, runmod.SESSION_ID)
+            spath = runmod.stream_path(base, "20261221-141717-87d1", sid)
+            self.assertEqual(spath.name, f"20261221-141717-87d1--{sid}.stream.json")
+            others = {runmod.result_path(base, "20261221-141717-87d1", s)
+                      for s in (sid, sid + "1", "x--claude--1")}
+            others.add(runmod.manifest_path(base, "20261221-141717-87d1"))
+            self.assertNotIn(spath, others)
+        # No session id can make a result's name out of a stream's.
+        self.assertIsNone(runmod.SESSION_ID.fullmatch("log-entry--claude--1.stream"))
+
+    def streaming(self, events):
+        def behaviour(kw, n):
+            kw["write_stream"](events(kw, n))
+            return "pass"
+        return behaviour
+
+    def test_a_run_writes_each_sessions_stream_beside_its_result(self):
+        h = RunHarness(self, self.streaming(lambda kw, n: [{"n": n, "text": "é"}]))
+        self.assertEqual(h.run("--commit", "HEAD", "--probes", "log-entry", "--ai", "claude",
+                               "--max-sessions", "2"), 0)
+        run_id = h.run_ids()[0]
+        for n in (1, 2):
+            sid = f"log-entry--claude--{n}"
+            kept = runmod.read_json(runmod.stream_path(h.results, run_id, sid))
+            self.assertEqual(kept, {"run_id": run_id, "session_id": sid,
+                                    "events": [{"n": n, "text": "é"}]})
+            self.assertEqual(runmod.read_json(
+                runmod.result_path(h.results, run_id, sid))["result"], "pass")
+        raw = runmod.stream_path(h.results, run_id, "log-entry--claude--1").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        self.assertIn("é".encode("utf-8"), raw)
+        self.assertEqual(sorted(p.name for p in h.results.glob("*.tmp")), [])
+        # The table reads the two results and nothing else.
+        self.assertIn("2 of 2", h.out.getvalue())
+
+    def test_a_stream_left_with_no_result_is_cleared_before_the_session_is_run_again(self):
+        # The second session writes its stream and stops before its result: resume
+        # runs it again, and this time it keeps no stream. The old file must not
+        # stand beside the new result.
+        def first(kw, n):
+            kw["write_stream"]([{"attempt": 1, "n": n}])
+            return sessions.StopRun("stopped by the test") if n == 2 else "pass"
+        h = RunHarness(self, first)
+        self.assertEqual(h.run("--commit", "HEAD", "--probes", "log-entry", "--ai", "claude",
+                               "--max-sessions", "3"), 1)
+        run_id = h.run_ids()[0]
+        paths = {n: runmod.stream_path(h.results, run_id, f"log-entry--claude--{n}")
+                 for n in (1, 2, 3)}
+        self.assertTrue(paths[1].is_file() and paths[2].is_file())
+        self.assertFalse(runmod.result_path(h.results, run_id,
+                                            "log-entry--claude--2").exists())
+        h.behaviour = lambda kw, n: "pass"   # keeps no stream
+        self.assertEqual(h.run("--resume", run_id), 0)
+        self.assertEqual(runmod.read_json(paths[1])["events"], [{"attempt": 1, "n": 1}])
+        self.assertFalse(paths[2].exists())
+        self.assertFalse(paths[3].exists())
+        self.assertEqual(runmod.read_json(runmod.result_path(
+            h.results, run_id, "log-entry--claude--2"))["result"], "pass")
+
+    def test_a_stale_stream_that_cannot_be_removed_stops_the_run_before_the_session(self):
+        h = RunHarness(self)
+        real = os.remove
+
+        def remove(path, *a, **kw):
+            if str(path).endswith(".stream.json"):
+                raise PermissionError("in use")
+            return real(path, *a, **kw)
+
+        def planted(root, sha, probe, run_id, session_id, base=None):
+            raise AssertionError("no copy is made for a session that is not run")
+        ids = []
+        real_clear = runmod.clear_stream
+
+        def clear(path, root):
+            # Put a stale file where the first session's stream would go.
+            ids.append(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("{}", encoding="utf-8", newline="\n")
+            return real_clear(path, root)
+        h.make_copy = planted
+        with mock.patch.object(runmod, "clear_stream", clear), \
+                mock.patch.object(runmod.os, "remove", remove):
+            self.assertEqual(h.run("--commit", "HEAD", "--probes", "log-entry", "--ai",
+                                   "claude", "--max-sessions", "1"), 1)
+        self.assertEqual(h.count, 0)
+        self.assertEqual(len(ids), 1)
+        self.assertIn("could not be removed (PermissionError)", h.entries()[-1])
+        self.assertNotIn("in use", h.entries()[-1])
+
+    def test_clear_stream_removes_a_file_and_leaves_what_is_not_there(self):
+        base = tmpdir(self)
+        path = base / "r--s--1.stream.json"
+        runmod.clear_stream(path, base)          # nothing there: nothing happens
+        path.write_text("{}", encoding="utf-8", newline="\n")
+        other = base / "r--s--1.json"
+        other.write_text("{}", encoding="utf-8", newline="\n")
+        runmod.clear_stream(path, base)
+        self.assertFalse(path.exists())
+        self.assertTrue(other.exists())
+        with mock.patch.object(copies, "_is_link", lambda p: Path(p) == path):
+            path.write_text("{}", encoding="utf-8", newline="\n")
+            with self.assertRaises(runmod.OutputRefused):
+                runmod.clear_stream(path, base)
+        self.assertTrue(path.exists())           # nothing removed through a link
+
+    def test_a_write_that_fails_leaves_no_part_file_and_the_old_file_as_it_was(self):
+        base = tmpdir(self)
+        path = base / "out.json"
+        runmod.write_json(path, base, {"old": True})
+        for bad in ({"a": object()}, {"a": {1, 2}}):
+            with self.assertRaises(TypeError):
+                runmod.write_json(path, base, bad)
+            self.assertEqual(sorted(p.name for p in base.iterdir()), ["out.json"])
+            self.assertEqual(runmod.read_json(path), {"old": True})
+        # A write that works is as it was: whole, and no temporary file after it.
+        runmod.write_json(path, base, {"new": "é"})
+        self.assertEqual(runmod.read_json(path), {"new": "é"})
+        self.assertEqual(sorted(p.name for p in base.iterdir()), ["out.json"])
+
+    def test_a_rename_or_a_close_that_fails_leaves_no_part_file(self):
+        # Cross-review round 85 (R85-1): the dump can work and the file still
+        # not arrive, when the rename is refused (a sharing violation on
+        # Windows) or the close fails (the last of the data not written).
+        base = tmpdir(self)
+        path = base / "out.json"
+        runmod.write_json(path, base, {"old": True})
+        with mock.patch.object(runmod.os, "replace", side_effect=PermissionError("in use")):
+            with self.assertRaises(PermissionError):
+                runmod.write_json(path, base, {"new": 1})
+        self.assertEqual(sorted(p.name for p in base.iterdir()), ["out.json"])
+        self.assertEqual(runmod.read_json(path), {"old": True})
+
+        real_open = open
+
+        def failing_close(*args, **kwargs):
+            handle = real_open(*args, **kwargs)
+            real_close = handle.close
+            state = {"failed": False}
+
+            def close():
+                real_close()
+                if not state["failed"]:
+                    state["failed"] = True
+                    raise OSError("no room")
+
+            handle.close = close
+            return handle
+
+        with mock.patch.object(runmod, "open", failing_close, create=True):
+            with self.assertRaises(OSError):
+                runmod.write_json(path, base, {"new": 2})
+        self.assertEqual(sorted(p.name for p in base.iterdir()), ["out.json"])
+        self.assertEqual(runmod.read_json(path), {"old": True})
+
+        # A session whose stream meets the refused rename keeps its result and,
+        # the removal being allowed here, no part file, which is the case the
+        # reviewer's probe made. The next test refuses the removal too.
+        def writer(events):
+            runmod.write_json(base / "s.stream.json", base, {"events": events})
+
+        with mock.patch.object(runmod.os, "replace", side_effect=PermissionError("in use")):
+            kept = sessions.keep_stream([{"a": 1}], [], writer)
+        self.assertEqual(kept, {"kept": False, "fault": "PermissionError"})
+        self.assertEqual(sorted(p.name for p in base.iterdir()), ["out.json"])
+
+    def test_a_part_file_that_cannot_be_removed_is_said_to_be_left(self):
+        # Cross-review round 87 (R87-2): the rename is refused and so is the
+        # removal. The file stays, and the fault and the stream's answer say so.
+        base = tmpdir(self)
+        path = base / "s.stream.json"
+        real_remove = os.remove
+        tries = []
+
+        def refuse(target):
+            tries.append(target)
+            raise PermissionError("in use")
+
+        def writer(events):
+            runmod.write_json(path, base, {"events": events})
+
+        with mock.patch.object(runmod, "REMOVE_WAIT", 0), \
+                mock.patch.object(runmod.os, "replace", side_effect=PermissionError("in use")), \
+                mock.patch.object(runmod.os, "remove", refuse):
+            with self.assertRaises(PermissionError) as caught:
+                writer([{"a": 1}])
+            self.assertIs(caught.exception.part_file_left, True)
+            self.assertEqual(len(tries), runmod.REMOVE_TRIES)
+            kept = sessions.keep_stream([{"a": 1}], [], writer)
+        self.assertEqual(kept, {"kept": False, "fault": "PermissionError",
+                                "part_file_left": True})
+        left = sorted(p.name for p in base.iterdir())
+        self.assertEqual(len(left), 2)
+        self.assertTrue(all(name.endswith(".tmp") for name in left))
+
+        # A removal refused once and then allowed leaves nothing, and says nothing.
+        for name in left:
+            real_remove(base / name)
+        state = {"n": 0}
+
+        def refuse_once(target):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise PermissionError("in use")
+            real_remove(target)
+
+        with mock.patch.object(runmod, "REMOVE_WAIT", 0), \
+                mock.patch.object(runmod.os, "replace", side_effect=PermissionError("in use")), \
+                mock.patch.object(runmod.os, "remove", refuse_once):
+            kept = sessions.keep_stream([{"a": 1}], [], writer)
+        self.assertEqual(kept, {"kept": False, "fault": "PermissionError"})
+        self.assertEqual(list(base.iterdir()), [])
 
 
 if __name__ == "__main__":

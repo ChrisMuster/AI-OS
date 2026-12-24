@@ -17,6 +17,9 @@ the look before. ``quiet(begin, end)`` is true only when a look ended at or befo
 ``begin``, a look began at or after ``end``, and no look after the first of those,
 up to and including the second, counted a change. Anything else is false: a watcher
 that broke, a window no look brackets, a folder that could not be read.
+``verdict(begin, end)`` gives the same answer as one of a fixed list of words
+(``VERDICTS``), so a result can say why a window was not vouched for; ``quiet`` is
+true exactly when the verdict is ``UNCHANGED``.
 
 What a look does not count, because the project's own hooks do it on any tool call
 and it is no write of the session's: anything in a `__pycache__` folder, that
@@ -64,6 +67,23 @@ MAX_WAIT = 5.0
 # after it, together, to end.
 JOIN_TIMEOUT = 120.0
 IGNORED_DIR = "__pycache__"
+
+# What ``Watcher.verdict`` answers for a window. Only the first clears an action;
+# each of the others says why the looks do not show the copy unchanged. A look that
+# could not read a folder or an entry counts as a change, so ``CHANGED`` covers it.
+UNCHANGED = "unchanged"
+CHANGED = "a look counted a change"
+NO_LOOK_BEFORE = "no look ended before the window began"
+NO_LOOK_AFTER = "no look began after the window ended"
+# The look that began at or after the window's end is no later than the one that
+# ended at or before its start: one look of no length at a window of no length.
+NOT_BRACKETED = "no two looks bracket the window"
+BROKEN = "the watcher broke"
+NOT_STOPPED = "the watcher was not stopped"
+NO_WINDOW = "the window could not be read"
+VERDICTS = (UNCHANGED, CHANGED, NO_LOOK_BEFORE, NO_LOOK_AFTER, NOT_BRACKETED, BROKEN,
+            NOT_STOPPED, NO_WINDOW)
+
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -233,19 +253,32 @@ class Watcher:
         must not remove the copy under it."""
         return self._thread is not None and self._thread.is_alive()
 
-    def quiet(self, begin, end):
-        """Whether the looks show the copy unchanged from ``begin`` to ``end``."""
-        if self.broken or not self.stopped:
-            return False
+    def verdict(self, begin, end):
+        """One of ``VERDICTS``: ``UNCHANGED`` when the looks show the copy unchanged
+        from ``begin`` to ``end``, else the first reason, in the order asked here,
+        that they do not. A fixed word: it names no path and holds no time."""
+        if self.broken:
+            return BROKEN
+        if not self.stopped:
+            return NOT_STOPPED
         if not all(type(v) in (int, float) for v in (begin, end)) or end < begin:
-            return False
+            return NO_WINDOW
         before = [i for i, poll in enumerate(self.polls) if poll[1] <= begin]
         after = [i for i, poll in enumerate(self.polls) if poll[0] >= end]
-        if not before or not after:
-            return False
+        if not before:
+            return NO_LOOK_BEFORE
+        if not after:
+            return NO_LOOK_AFTER
         first, last = before[-1], after[0]
-        return last > first and all(self.polls[i][2] == 0
-                                    for i in range(first + 1, last + 1))
+        if last <= first:
+            return NOT_BRACKETED
+        if any(self.polls[i][2] != 0 for i in range(first + 1, last + 1)):
+            return CHANGED
+        return UNCHANGED
+
+    def quiet(self, begin, end):
+        """Whether the looks show the copy unchanged from ``begin`` to ``end``."""
+        return self.verdict(begin, end) == UNCHANGED
 
     def summary(self):
         """Counts only: nothing here names a path or holds a time of day."""

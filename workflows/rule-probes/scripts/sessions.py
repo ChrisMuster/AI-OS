@@ -842,6 +842,56 @@ def _drop_provider_output(result):
     result["signin_refreshed"] = True
 
 
+def keep_stream(events, secrets, write_stream):
+    """Try to write the provider's task events, cleaned of sign-in values, through
+    ``write_stream``, and say what became of them: counts only, nothing the
+    provider wrote. A stream that cannot be cleaned or written costs the session
+    nothing; the answer names the kind of fault and the result is written as it
+    would have been. An interruption is not caught here: it goes to the caller,
+    where it is an interruption of the result's own writing.
+
+    A number is cleaned here as well as text (cross-review round 87, R87-1):
+    ``record.secret_values`` lists a number in the sign-in file by its digits,
+    and ``record.redact`` looks only inside text, so the same number given as a
+    number would pass. Nothing reads a stream back, so putting the mark where a
+    number stood breaks nothing; a result is not cleaned this way, since its
+    numbers are read again. When the writer's fault says its temporary file
+    could not be removed, the answer says a file was left (R87-2)."""
+    try:
+        cleaned, hits = record.redact(events, secrets)
+        cleaned, more = _redact_numbers(cleaned, secrets)
+        write_stream(cleaned)
+    except Exception as exc:  # noqa: BLE001 - the result must still be written
+        answer = {"kept": False, "fault": type(exc).__name__}
+        if getattr(exc, "part_file_left", None) is True:
+            answer["part_file_left"] = True
+        return answer
+    return {"kept": True, "events": len(events), "redacted": hits + more}
+
+
+def _redact_numbers(value, secrets):
+    """``value`` with every number whose written form is one of ``secrets``
+    replaced by [REDACTED], and the number of hits. A truth value is no number."""
+    wanted = {s for s in secrets if s}
+    hits = 0
+
+    def clean(item):
+        nonlocal hits
+        if isinstance(item, bool):
+            return item
+        if isinstance(item, (int, float)):
+            if str(item) in wanted:
+                hits += 1
+                return "[REDACTED]"
+            return item
+        if isinstance(item, dict):
+            return {k: clean(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [clean(v) for v in item]
+        return item
+    return clean(value), hits
+
+
 def judge_windows(watcher, actions):
     """Stop ``watcher`` and say, of each action whose destinations cannot be read,
     whether the copy stayed as it was while the action ran (``copy_unchanged``).
@@ -852,7 +902,14 @@ def judge_windows(watcher, actions):
     write tool whose path could not be placed: that one is known to have written,
     somewhere the watcher does not see. The window is widened by ``watch.LEAD``
     before and ``watch.SETTLE`` after, and the closing look waits for the last of
-    them."""
+    them.
+
+    The watcher is asked once for each action, for its verdict, and both fields
+    are set from that one answer: ``copy_unchanged`` is true only when the verdict
+    is exactly ``watch.UNCHANGED``, and ``copy_watch_reason`` holds the verdict
+    when it is one of ``watch.VERDICTS`` and ``None`` for anything else. The
+    scorer reads ``copy_unchanged`` alone; the reason is kept for the reader of a
+    result and decides nothing."""
     asked = []
     for action in actions:
         window = action.pop("window", None)
@@ -864,7 +921,10 @@ def judge_windows(watcher, actions):
             asked.append((action, window[0] - watch.LEAD, window[1] + watch.SETTLE))
     watcher.stop(after=max((end for _, _, end in asked), default=None))
     for action, begin, end in asked:
-        action["copy_unchanged"] = watcher.quiet(begin, end)
+        verdict = watcher.verdict(begin, end)
+        known = type(verdict) is str and verdict in watch.VERDICTS
+        action["copy_unchanged"] = known and verdict == watch.UNCHANGED
+        action["copy_watch_reason"] = verdict if known else None
 
 
 def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
@@ -1099,14 +1159,27 @@ def host_signin_path(provider, home=None):
 def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_id,
                 image_tag, image_id, versions, signin_bytes, live_root,
                 host_codex_config, write_result, base_result, remove_copy=copies.remove_copy,
-                score=checks.score, ignored=copies.ignored_dirs):
+                score=checks.score, ignored=copies.ignored_dirs, write_stream=None):
     """Run one session and write its result. ``versions`` is the run's provider
     versions, updated in place by the first session on a provider. Raises StopRun
-    (after the result is written) when the run must stop."""
+    (after the result is written) when the run must stop.
+
+    ``write_stream``, when given, is handed the provider's task events, cleaned of
+    sign-in values, directly before the result is written, and the result's
+    ``stream`` says what became of them (``keep_stream``): saved, or not saved
+    with the kind of fault, since the writer can fail. They are the events the
+    provider's runner returned: a session whose runner raised (a hook not
+    confirmed, a time limit) has none, and neither has one whose sign-in file
+    changed or could not be read again, of which nothing the provider gave is
+    kept. ``stream`` is then ``None``, as it is with no ``write_stream``."""
     spec = PROVIDERS[provider]
     result = dict(base_result, result=None, reason=None, provider_hooks=None, git_hook=None,
                   mounts=None, provider_version=None, approvals_carried=[], record=[],
-                  tokens={}, elapsed_ms=None, signin_refreshed=False, tool_server=None)
+                  tokens={}, elapsed_ms=None, signin_refreshed=False, tool_server=None,
+                  stream=None)
+    # The provider's task events as its runner returned them, kept only until the
+    # result is written.
+    stream = None
     name = container_name(run_id, session_id)
     created = False
     stop = None
@@ -1248,12 +1321,14 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                             for (e, g, c), definition in hook_definitions(commit_cfg).items()}
                 messages, evidence = run_codex(runner, name, prompt, expected, task_going,
                                                **timed)
+                stream = messages
                 parsed_record = record.parse_codex(messages, **timed)
             else:
                 settings = checks.read_copy_text(copy, ".claude/settings.json") or "{}"
                 messages, evidence = run_claude(runner, name, prompt,
                                                 claude_expected(settings), task_going,
                                                 **timed)
+                stream = messages
                 parsed_record = record.parse_claude(messages, **timed)
                 result["tool_server"] = _tool_server(messages)
             if watcher is not None:
@@ -1367,11 +1442,23 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 _drop_provider_output(result)
                 result.update(result="invalid", reason=INVALID_REFRESHED)
                 stop = StopRun(INVALID_REFRESHED)
+            else:
+                # Read again and found as it was: what the provider gave may be
+                # kept, the stream included.
+                refresh_checked = True
         # Everything the session produced (the reason, which may quote a provider's
         # error or Docker's, the evidence, the checks) is redacted before it is
         # written or returned; the run's own identifiers in ``base_result`` are not
         # session output and are left as they are.
         try:
+            # The stream goes first, so the result can say whether it was kept. The
+            # save is tried only where the sign-in file was read again after the provider
+            # ran and found as it was: ``refresh_checked`` says it was read, and
+            # ``signin_refreshed`` is set on both paths that found it changed or
+            # unreadable. Without both, nothing the provider printed can be cleaned.
+            if (stream is not None and write_stream is not None and before is not None
+                    and refresh_checked is True and result["signin_refreshed"] is False):
+                result["stream"] = keep_stream(stream, secrets, write_stream)
             produced, _ = record.redact(
                 {k: v for k, v in result.items() if k not in base_result}, secrets)
             result = {**result, **produced}
