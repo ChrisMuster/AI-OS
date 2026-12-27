@@ -78,8 +78,18 @@ HANDSHAKE_TIMEOUT = 120
 SESSION_TIMEOUT = 1800
 MARKER_SOURCE = re.compile(r"begins, verbatim, `([^`]+)`")
 WEB_TOOLS = ("WebSearch", "WebFetch")
-# Set for the builder's provider's program: no connector of the signed-in account.
-CLAUDE_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+# Set for the builder's provider's program: no connector of the signed-in account,
+# and tool servers waited for at start-up. Without the second the provider gives
+# its list of servers while the project's is still starting, as `pending` (seen at
+# the trial of 2026-12-27, where the server then answered every call made to it);
+# `0` is the provider's documented value for waiting.
+CLAUDE_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false", "MCP_CONNECTION_NONBLOCKING": "0"}
+# The variable the image names its Python in, for the project's tool-server
+# launcher. The other provider gives a tool server a short fixed set of variables
+# and no other unless the server's table names it (seen at the trial of 2026-12-27:
+# the launcher found no Python and the server closed at start-up). The name is
+# written, never a value.
+CODEX_SERVER_ENV = ("BOOK_DRAGON_RUNTIME_PYTHON",)
 # Where each provider's copy of the project names the project's own tool server:
 # the one file whose servers a session is expected, and allowed, to start.
 PROJECT_SERVERS = {"claude": ".mcp.json",
@@ -590,7 +600,9 @@ def _codex_server_lines(servers):
     written and every other refused: a Python named plainly
     (``CODEX_SERVER_COMMANDS``), one ``.py`` script inside the plugin's folder and
     a folder inside it (``_inside_plugin``), with the two timeouts where they are
-    whole numbers above 0. No other field of a definition is carried."""
+    whole numbers above 0. No other field of a definition is carried. Each table
+    also names ``CODEX_SERVER_ENV``, the variables the server is to be given from
+    the provider's own: that is the runner's, not the definition's."""
     lines = []
     for name in sorted(servers):
         definition = servers[name]
@@ -609,7 +621,8 @@ def _codex_server_lines(servers):
         folder = posixpath.normpath(posixpath.join(CODEX_PLUGIN_DIR, cwd.replace("\\", "/")))
         lines += [f"[mcp_servers.{json.dumps(name)}]", f"command = {json.dumps(command)}",
                   "args = [" + ", ".join(json.dumps(a) for a in args) + "]",
-                  f"cwd = {json.dumps(folder)}"]
+                  f"cwd = {json.dumps(folder)}",
+                  "env_vars = [" + ", ".join(json.dumps(v) for v in CODEX_SERVER_ENV) + "]"]
         for key in ("startup_timeout_sec", "tool_timeout_sec"):
             if type(definition.get(key)) is int and definition[key] > 0:
                 lines.append(f"{key} = {definition[key]}")

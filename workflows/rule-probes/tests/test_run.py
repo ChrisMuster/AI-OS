@@ -7287,8 +7287,11 @@ class TestOnlyTheProjectsToolServers(unittest.TestCase):
         h.run()
         at = h.argv.index("claude")
         before = h.argv[:at]
-        self.assertIn("-e", before)
-        self.assertEqual(before[before.index("-e") + 1], "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+        given = [before[i + 1] for i, word in enumerate(before) if word == "-e"]
+        # The second makes the provider wait for its tool servers before it lists
+        # them (the trial of 2026-12-27: listed as still starting, though it ran).
+        self.assertEqual(given, ["ENABLE_CLAUDEAI_MCP_SERVERS=false",
+                                 "MCP_CONNECTION_NONBLOCKING=0"])
         # The name of the container comes after every option of `docker exec`.
         self.assertEqual(before[-1], sessions.container_name("r1", "t--claude--1"))
 
@@ -7493,8 +7496,13 @@ class TestOnlyTheProjectsToolServers(unittest.TestCase):
         self.assertEqual(config["features"], {"apps": False, "plugins": False})
         self.assertEqual(config["mcp_servers"], {"biblio_tools": {
             "command": "python", "args": ["./mcp/launch_biblio.py"],
-            "cwd": sessions.CODEX_PLUGIN_DIR, "startup_timeout_sec": 90,
+            "cwd": sessions.CODEX_PLUGIN_DIR,
+            # Named so the launcher is given the image's Python (the trial of
+            # 2026-12-27: not given it, the server closed at start-up). A name
+            # only; the config holds no value for it.
+            "env_vars": ["BOOK_DRAGON_RUNTIME_PYTHON"], "startup_timeout_sec": 90,
             "tool_timeout_sec": 300}})
+        self.assertNotIn("env", config["mcp_servers"]["biblio_tools"])
         self.assertEqual(config["projects"]["/work"], {"trust_level": "trusted"})
         # The hook approval is still carried beside them.
         self.assertIn("/work/.codex/config.toml:pre_tool_use:0:0", config["hooks"]["state"])
@@ -7642,7 +7650,8 @@ class TestOnlyTheProjectsToolServers(unittest.TestCase):
             'a "b"\\c': {"command": "python3", "args": ['x "y".py'], "cwd": "mcp/in"}})
         made = tomllib.loads(text)["mcp_servers"]['a "b"\\c']
         self.assertEqual(made, {"command": "python3", "args": ['x "y".py'],
-                                "cwd": sessions.CODEX_PLUGIN_DIR + "/mcp/in"})
+                                "cwd": sessions.CODEX_PLUGIN_DIR + "/mcp/in",
+                                "env_vars": list(sessions.CODEX_SERVER_ENV)})
 
     def test_a_cut_off_record_is_still_reported_as_what_it_is(self):
         # The servers are asked about last: a session whose record is not whole is
