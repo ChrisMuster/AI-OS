@@ -14,8 +14,19 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 LAUNCHER_PID_ENV = "BOOK_DRAGON_LAUNCHER_PID"
 
 
+# Names an interpreter that already holds the project's dependencies, for a place
+# where the project is a bare copy with no `.venv` of its own (the rule-probes image
+# sets it; nothing else does). It is read only when the project has no `.venv`, so
+# it can never take a real project's runtime away from it.
+RUNTIME_PYTHON_ENV = "BOOK_DRAGON_RUNTIME_PYTHON"
+
+
 def venv_python() -> Path:
-    """Return the platform-appropriate project virtual-environment Python."""
+    """Return the platform-appropriate project virtual-environment Python.
+
+    Where the project has no `.venv`, the interpreter named by
+    ``RUNTIME_PYTHON_ENV`` is returned if that names, by an absolute path, the
+    interpreter this process is running under."""
     candidates = [
         PROJECT_ROOT / ".venv" / "Scripts" / "python.exe",
         PROJECT_ROOT / ".venv" / "bin" / "python",
@@ -23,6 +34,18 @@ def venv_python() -> Path:
     for candidate in candidates:
         if candidate.is_file():
             return candidate
+    # A `.venv` that is there and holds no interpreter is a broken runtime, to be
+    # reported as one, not a project without a runtime: the fallback is not for it.
+    venv = PROJECT_ROOT / ".venv"
+    named = os.environ.get(RUNTIME_PYTHON_ENV)
+    if named and not (venv.exists() or venv.is_symlink()):
+        fallback = Path(named)
+        # Only the interpreter this process is itself running under is taken: a
+        # name is then never the means of running some other program, and the
+        # variable can do no more than say "use the Python you were started with".
+        if (fallback.is_absolute() and fallback.is_file()
+                and fallback.resolve() == Path(sys.executable).resolve()):
+            return fallback
     raise RuntimeError(
         "Book Dragon's project runtime is not set up. Run: "
         "python workflows/biblio-tools/scripts/setup.py"

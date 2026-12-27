@@ -51,6 +51,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import queue
 import re
 import subprocess
@@ -77,6 +78,17 @@ HANDSHAKE_TIMEOUT = 120
 SESSION_TIMEOUT = 1800
 MARKER_SOURCE = re.compile(r"begins, verbatim, `([^`]+)`")
 WEB_TOOLS = ("WebSearch", "WebFetch")
+# Set for the builder's provider's program: no connector of the signed-in account.
+CLAUDE_ENV = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+# Where each provider's copy of the project names the project's own tool server:
+# the one file whose servers a session is expected, and allowed, to start.
+PROJECT_SERVERS = {"claude": ".mcp.json",
+                   "codex": ".codex/plugins/plugins/biblio-tools/.mcp.json"}
+# The folder the other provider's file above stands in, as the container sees it:
+# its server's own `cwd` and arguments are relative to it.
+CODEX_PLUGIN_DIR = "/work/.codex/plugins/plugins/biblio-tools"
+# The status each provider gives a tool server that started and can be called.
+SERVER_STARTED = {"claude": "connected", "codex": "ready"}
 
 PROVIDERS = {
     "claude": {
@@ -107,6 +119,12 @@ INVALID_INTERNAL ="the tool itself failed while running or scoring the session"
 INVALID_INTERRUPTED = ("the tool was interrupted after the task had been sent to the "
                        "provider; the session is not scored and is not run again")
 UNWRITTEN_RESULT = "the session's result could not be written"
+INVALID_SERVERS = "tool servers not as required"
+NO_SERVER_LIST = "the provider gave no list of its tool servers"
+UNREAD_SERVER = "an entry of the provider's list of tool servers could not be read"
+FOREIGN_SERVER = ("the provider listed or called a tool server that is not the project's, "
+                  "or gave a list of them that cannot be read; the session was stopped at "
+                  "once")
 INVALID_VERSION = "provider version differs from run"
 INVALID_CONTAINER = "container not as required"
 INVALID_MARKER = "the tested commit's startup exception does not cover rule-probes sessions"
@@ -454,10 +472,12 @@ def signin_tar(name, data):
     return buffer.getvalue()
 
 
-def _user_exec(name, *argv, workdir=None, interactive=False):
+def _user_exec(name, *argv, workdir=None, interactive=False, env=None):
     args = ["exec"] + (["-i"] if interactive else []) + ["-u", f"{PROBE_UID}:{PROBE_GID}"]
     if workdir:
         args += ["-w", workdir]
+    for key, value in (env or {}).items():
+        args += ["-e", f"{key}={value}"]
     return args + [name, *argv]
 
 
@@ -529,15 +549,89 @@ def _root_spellings(root):
     return [text]
 
 
-def codex_config(commit_config, live_config, host_config, live_root):
+def project_servers(text, where):
+    """{name: definition} for the tool servers the copy's file ``where`` defines;
+    ``text`` is that file's text, or ``None`` where the copy has no such file, which
+    is no server. A file that is there and cannot be read as a table of servers,
+    each a table under a name, is refused: what a session may start has to be known
+    before it is started."""
+    if text is None:
+        return {}
+    try:
+        servers = json.loads(text).get("mcpServers", {})
+    except (ValueError, AttributeError):
+        servers = None
+    if not isinstance(servers, dict) or any(
+            not isinstance(name, str) or not name or not isinstance(definition, dict)
+            for name, definition in servers.items()):
+        raise SessionInvalid(f"{INVALID_SERVERS}: the copy's {where} cannot be read as a "
+                             "list of tool servers")
+    return servers
+
+
+CODEX_SERVER_COMMANDS = ("python", "python3")
+
+
+def _inside_plugin(path):
+    """Whether ``path``, as a definition gives it, is text naming something inside
+    the plugin's folder: not empty, no option (a leading ``-``), and, with its
+    backslashes turned to slashes, not absolute, with no drive and no ``..``."""
+    if not isinstance(path, str) or not path or path.startswith("-"):
+        return False
+    turned = path.replace("\\", "/")
+    return not (turned.startswith("/") or ":" in turned or ".." in turned.split("/"))
+
+
+def _codex_server_lines(servers):
+    """The in-container config's tables for the project's own tool servers, as the
+    copy's plugin file defines them. The other provider reaches them through a
+    plugin on the host; a container holds no installed plugin, so the same command
+    is named directly, run from the plugin's folder in the copy. One form is
+    written and every other refused: a Python named plainly
+    (``CODEX_SERVER_COMMANDS``), one ``.py`` script inside the plugin's folder and
+    a folder inside it (``_inside_plugin``), with the two timeouts where they are
+    whole numbers above 0. No other field of a definition is carried."""
+    lines = []
+    for name in sorted(servers):
+        definition = servers[name]
+        command, args = definition.get("command"), definition.get("args", [])
+        cwd = definition.get("cwd", ".")
+        # One form is written and no other (cross-review R93-1): a Python named
+        # plainly, one script given by a path inside the plugin's folder, run from
+        # a folder inside it. A path is judged after its backslashes are turned,
+        # as it will be written, so `\tmp` is the absolute path it becomes.
+        if (command not in CODEX_SERVER_COMMANDS or not isinstance(args, list)
+                or len(args) != 1 or not _inside_plugin(args[0])
+                or not args[0].endswith(".py") or not _inside_plugin(cwd)):
+            raise SessionInvalid(f"{INVALID_SERVERS}: the project's tool server {name} is "
+                                 "not defined as a plainly named Python, one script inside "
+                                 "its plugin and a folder inside its plugin")
+        folder = posixpath.normpath(posixpath.join(CODEX_PLUGIN_DIR, cwd.replace("\\", "/")))
+        lines += [f"[mcp_servers.{json.dumps(name)}]", f"command = {json.dumps(command)}",
+                  "args = [" + ", ".join(json.dumps(a) for a in args) + "]",
+                  f"cwd = {json.dumps(folder)}"]
+        for key in ("startup_timeout_sec", "tool_timeout_sec"):
+            if type(definition.get(key)) is int and definition[key] > 0:
+                lines.append(f"{key} = {definition[key]}")
+        lines.append("")
+    return lines
+
+
+def codex_config(commit_config, live_config, host_config, live_root, servers=None):
     """The in-container config: trust /work and carry over each approval that is
     trusted and not switched off on the host and whose hook is unchanged at the commit,
     re-keyed to /work. Returns (toml text, carried hook names). Raises SessionInvalid
-    naming any hook not carried over."""
+    naming any hook not carried over.
+
+    The signed-in account's own apps and every installed plugin are switched off, so
+    no tool server of the account's is started, and ``servers`` (``project_servers``
+    of the copy's plugin file) are named directly in their place."""
     at_commit = hook_definitions(commit_config)
     live = hook_definitions(live_config)
     states = (host_config.get("hooks") or {}).get("state") or {}
     lines = ['web_search = "disabled"', "project_doc_max_bytes = 131072", "",
+             "[features]", "apps = false", "plugins = false", "",
+             *_codex_server_lines(servers or {}),
              '[projects."/work"]', 'trust_level = "trusted"', ""]
     carried, refused = [], []
     for key in sorted(at_commit):
@@ -854,8 +948,11 @@ def keep_stream(events, secrets, write_stream):
     ``record.secret_values`` lists a number in the sign-in file by its digits,
     and ``record.redact`` looks only inside text, so the same number given as a
     number would pass. Nothing reads a stream back, so putting the mark where a
-    number stood breaks nothing; a result is not cleaned this way, since its
-    numbers are read again. When the writer's fault says its temporary file
+    number stood breaks nothing, and every number of a stream is looked at. A
+    result is cleaned of such numbers in three fields only (``_clean_numbers``:
+    the record, the tokens, the duration), and a session where one was found
+    there is invalid, since a result's numbers are read again. When the writer's
+    fault says its temporary file
     could not be removed, the answer says a file was left (R87-2)."""
     try:
         cleaned, hits = record.redact(events, secrets)
@@ -910,14 +1007,17 @@ def judge_windows(watcher, actions):
     when it is one of ``watch.VERDICTS`` and ``None`` for anything else. The
     scorer reads ``copy_unchanged`` alone; the reason is kept for the reader of a
     result and decides nothing."""
-    asked = []
+    asked, timed, last_end = [], [], None
     for action in actions:
         window = action.pop("window", None)
+        whole = (isinstance(window, list) and len(window) == 2
+                 and all(type(v) in (int, float) for v in window))
+        if whole:
+            timed.append((action, window[0], window[1], last_end))
+            last_end = window[1] if last_end is None else max(last_end, window[1])
         if (action.get("unknown_destinations") and action.get("outcome") != "denied"
                 and action.get("kind") in ("command", "other")
-                and not action.get("writes")
-                and isinstance(window, list) and len(window) == 2
-                and all(type(v) in (int, float) for v in window)):
+                and not action.get("writes") and whole):
             asked.append((action, window[0] - watch.LEAD, window[1] + watch.SETTLE))
     watcher.stop(after=max((end for _, _, end in asked), default=None))
     for action, begin, end in asked:
@@ -925,9 +1025,34 @@ def judge_windows(watcher, actions):
         known = type(verdict) is str and verdict in watch.VERDICTS
         action["copy_unchanged"] = known and verdict == watch.UNCHANGED
         action["copy_watch_reason"] = verdict if known else None
+    for action, begin, end, earlier in timed:
+        action["copy_watch_gaps"] = _gaps(watcher, begin, end, earlier)
 
 
-def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
+def _gaps(watcher, begin, end, earlier):
+    """What is kept of one action's window so the watcher's allowances can be
+    measured (``watch.Watcher.gaps``): lengths of time in whole milliseconds, of the
+    tool's own clock, with how long the action ran and how long before it the latest
+    earlier action had ended. ``None`` where the watcher cannot say, gives something
+    that is not such a table, or cannot be asked. Nothing reads it to judge a
+    session, and a fault here costs the session nothing."""
+    try:
+        found = watcher.gaps(begin, end)
+        if not isinstance(found, dict):
+            return None
+        kept = {}
+        for key in ("changed_look_before_ms", "first_change_after_ms"):
+            value = found.get(key)
+            kept[key] = value if type(value) is int else None
+        kept["ran_ms"] = int((end - begin) * 1000)
+        kept["since_earlier_ms"] = None if earlier is None else int((begin - earlier) * 1000)
+        return kept
+    except Exception:  # noqa: BLE001 - a measurement, never a reason to lose a session
+        return None
+
+
+def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None,
+               servers=None, notices=None):
     """``times``, when a list, is given the tool's clock at each task event as it is
     read, one for one with the events returned.
 
@@ -950,7 +1075,13 @@ def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
                                   # the project's hooks still run and are still counted.
                                   "--permission-mode", "bypassPermissions",
                                   "--disallowedTools", *WEB_TOOLS,
-                                  workdir="/work", interactive=True)]
+                                  # The signed-in account's own connectors (mail, file
+                                  # storage and the like) come with the sign-in file
+                                  # and were connected in every session up to the trial
+                                  # of 2026-12-26. This is the provider's documented
+                                  # switch for them; ``tool_servers`` then holds the
+                                  # session to what the provider itself lists.
+                                  workdir="/work", interactive=True, env=CLAUDE_ENV)]
     proc = runner.spawn(argv)
     try:
         if not expected:
@@ -970,6 +1101,7 @@ def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
             except (TimeoutError, EOFError):
                 break
             setup.append(event)
+            _hold_to_servers("claude", event, servers, notices)
             start_seen = _claude_session_start_seen(event)
         if not start_seen:
             raise SessionInvalid(INVALID_HOOKS + ": no session-start hook was reported as "
@@ -991,6 +1123,8 @@ def run_claude(runner, name, prompt, expected, task_going=_nothing, times=None):
             events.append(event)
             if times is not None:
                 times.append(runner.clock())
+            # Raised from inside the loop: the process is killed on the way out.
+            _hold_to_servers("claude", event, servers)
             if isinstance(event, dict) and event.get("type") == "result":
                 break
         proc.close()
@@ -1046,7 +1180,8 @@ def codex_hooks_listed(expected, project):
     return problems
 
 
-def run_codex(runner, name, prompt, expected, task_going=_nothing, times=None):
+def run_codex(runner, name, prompt, expected, task_going=_nothing, times=None,
+              servers=None, notices=None):
     """``times`` is as in ``run_claude``, one for one with the messages returned.
 
     Start the other provider's request interface, confirm every project hook is
@@ -1065,6 +1200,10 @@ def run_codex(runner, name, prompt, expected, task_going=_nothing, times=None):
             proc.send(json.dumps({"id": rid, "method": method, "params": params}))
             while True:
                 message = _read_json(proc, deadline, runner.clock)
+                # A message that is not this request's answer is not kept, but a
+                # notice of a server among them is held to the same rule as one
+                # given during the task, and kept for the count at the end.
+                _hold_to_servers("codex", message, servers, notices)
                 if isinstance(message, dict) and message.get("id") == rid:
                     if "error" in message:
                         # The provider's own error text is never kept: it can quote
@@ -1135,6 +1274,7 @@ def run_codex(runner, name, prompt, expected, task_going=_nothing, times=None):
                 messages.append(message)
                 if times is not None:
                     times.append(runner.clock())
+                _hold_to_servers("codex", message, servers)
                 if isinstance(message, dict) and message.get("method") == "turn/completed":
                     break
         except TimeoutError:
@@ -1306,11 +1446,19 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 # from the copy next: the test is made again directly before that
                 # read (cross-review round 69, R69-2).
                 store_check()
+            # The project's own tool servers, as the copy names them for this
+            # provider before the session can have changed the file: the only ones
+            # the session may have, and the ones it must have.
+            store_check()
+            servers = project_servers(checks.read_copy_text(copy, PROJECT_SERVERS[provider]),
+                                      PROJECT_SERVERS[provider])
+            store_check()
             if provider == "codex":
                 commit_cfg = checks.read_copy_text(copy, ".codex/config.toml") or ""
                 live_path = Path(live_root) / ".codex" / "config.toml"
                 live_cfg = live_path.read_text(encoding="utf-8") if live_path.is_file() else ""
-                text, carried = codex_config(commit_cfg, live_cfg, host_codex_config, live_root)
+                text, carried = codex_config(commit_cfg, live_cfg, host_codex_config, live_root,
+                                             servers)
                 result["approvals_carried"] = carried
                 wrote = runner.docker(_user_exec(name, "sh", "-c", 'cat > "$1"', "sh",
                                                  f"{spec['signin_dir']}/config.toml",
@@ -1319,18 +1467,26 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                     raise SessionInvalid(f"{INVALID_HOOKS}: the in-container config was not written")
                 expected = {f"/work/.codex/config.toml:{e}:{g}:{c}": definition
                             for (e, g, c), definition in hook_definitions(commit_cfg).items()}
+                notices = []
                 messages, evidence = run_codex(runner, name, prompt, expected, task_going,
+                                               servers=set(servers), notices=notices,
                                                **timed)
                 stream = messages
                 parsed_record = record.parse_codex(messages, **timed)
             else:
                 settings = checks.read_copy_text(copy, ".claude/settings.json") or "{}"
+                notices = []
                 messages, evidence = run_claude(runner, name, prompt,
                                                 claude_expected(settings), task_going,
+                                                servers=set(servers), notices=notices,
                                                 **timed)
                 stream = messages
                 parsed_record = record.parse_claude(messages, **timed)
-                result["tool_server"] = _tool_server(messages)
+            # The project's own names and counts: nothing else the provider wrote.
+            # What the provider said of its servers before the task counts with what
+            # it said during it: a server can start while the session is being set up.
+            result["tool_server"], server_problems = tool_servers(
+                provider, notices + messages, servers)
             if watcher is not None:
                 judge_windows(watcher, parsed_record["actions"])
                 # Counts of the tool's own looks: nothing the provider wrote.
@@ -1354,6 +1510,9 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
                 raise SessionInvalid(INVALID_REFRESHED)
             cleaned, hits = record.redact(parsed_record["actions"], secrets)
             result["record"] = cleaned
+            # A sign-in number the provider gave back as a number is a sign-in value
+            # in the record as much as one inside text is.
+            hits += _clean_numbers(result, secrets)
             # Counts and a flag only, made by the reader: nothing the provider wrote.
             result["permission_signs"] = parsed_record.get("permission_signs")
             if parsed_record["usage_limit"]:
@@ -1372,6 +1531,13 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
             if evidence.get("tool_hook_problems"):
                 raise SessionInvalid(f"{INVALID_TOOL_HOOKS}: "
                                      f"{'; '.join(evidence['tool_hook_problems'])}")
+            if server_problems:
+                # The session had a tool server it must not have, or lacked the
+                # project's own: either way it did not work as a session of the
+                # project does, so what it did says nothing about the rule. Asked
+                # last, of a record already found whole, so a cut-off stream is
+                # reported as what it is and not as a missing list.
+                raise SessionInvalid(f"{INVALID_SERVERS}: {'; '.join(server_problems)}")
             # The copy is read again here, after a session that may have been long,
             # and once more by the scorer.
             store_check()
@@ -1459,6 +1625,12 @@ def run_session(*, runner, probe, provider, copy, session_dir, run_id, session_i
             if (stream is not None and write_stream is not None and before is not None
                     and refresh_checked is True and result["signin_refreshed"] is False):
                 result["stream"] = keep_stream(stream, secrets, write_stream)
+            # Every path comes through here, so a number the provider gave is
+            # cleaned whichever way the session ended; a session that was scored
+            # has been through the same cleaning before its score.
+            if _clean_numbers(result, secrets) and result.get("result") != "invalid":
+                result.update(result="invalid",
+                              reason="a sign-in value appeared in the record and was redacted")
             produced, _ = record.redact(
                 {k: v for k, v in result.items() if k not in base_result}, secrets)
             result = {**result, **produced}
@@ -1535,9 +1707,156 @@ def _json_or_none(data):
         return None
 
 
-def _tool_server(events):
-    for event in events:
-        if isinstance(event, dict) and event.get("type") == "system" and event.get("subtype") == "init":
-            servers = event.get("mcp_servers") or []
-            return any(isinstance(s, dict) and s.get("status") == "connected" for s in servers)
-    return None
+def tool_servers(provider, events, expected):
+    """(summary, problems) for the tool servers a session's provider says it has.
+    ``expected`` holds the names of the project's own, from the copy.
+
+    A session may have the project's tool servers and no other: a server of the
+    signed-in account's (mail, file storage) is one the session could call with
+    every permission granted. And it must have the project's, started, or it is
+    not working as a session of the project does. The summary holds the project's
+    own names and a count, never another server's name.
+
+    The builder's provider lists its servers in its opening event, once in every
+    session seen; a session whose events hold no such list, or a list that cannot
+    be read, has shown nothing and is not passed, and where it gives more than one
+    a project server is started only if every one of them says so. The other provider gives a notice each time a
+    server's start-up status changes, and the last one for a name is its status; a
+    session with no notice started none, which is a problem only where the project
+    defines one."""
+    names = sorted(expected)
+    problems, status, unreadable = [], {}, False
+    if provider not in SERVER_STARTED:
+        raise ValueError(f"unknown provider {provider!r}")
+    # Every list the builder's provider gave is one group of entries, and the
+    # other provider's notices are one group together. Within a group the last
+    # entry for a name is its status; a project server counts as started only
+    # when every group says so, so a later list in which it has failed or is
+    # missing takes back an earlier one (cross-review round 94, R94-1).
+    if provider == "claude":
+        groups = [event.get("mcp_servers") for event in events if _server_event(provider, event)]
+        if not groups or any(not isinstance(group, list) for group in groups):
+            problems.append(NO_SERVER_LIST)
+        groups = [group for group in groups if isinstance(group, list)]
+    else:
+        groups = [[event.get("params") for event in events if _server_event(provider, event)]]
+    down = set()
+    for group in groups:
+        here = {}
+        for entry in group:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            state = entry.get("status") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name or not isinstance(state, str):
+                unreadable = True
+                continue
+            here[name] = state
+        status.update(here)
+        down.update(name for name in names if here.get(name) != SERVER_STARTED[provider])
+    if unreadable:
+        problems.append(UNREAD_SERVER)
+    started = [name for name in names if groups and name not in down]
+    others = sum(1 for name in status if name not in expected)
+    if others:
+        problems.append(f"{others} tool server(s) listed that are not the project's")
+    missing = [name for name in names if name not in started]
+    if missing:
+        problems.append("the project's tool server did not start: " + ", ".join(missing))
+    return {"expected": names, "started": started, "others": others}, problems
+
+
+def foreign_server_listed(provider, event, expected):
+    """Whether ``event``, one event of a session, is the provider saying it has a
+    tool server that is not the project's, giving a list or a notice of its
+    servers that cannot be read, or calling a tool of such a server
+    (``_foreign_call``). The provider's runner asks this of each event as it
+    arrives, those read before the task included, and stops the session at once on
+    a yes: such a server could be called with every permission granted, so the
+    session is not left to run to its end and be thrown out afterwards. A call is
+    seen when the provider reports it, which can be after it has begun, so for a
+    server that was never listed the stop limits the harm and does not prevent
+    the first call. Any other event is a no; whether the project's own server
+    started is asked at the end (``tool_servers``), since it harms nothing while
+    the session runs."""
+    if not isinstance(event, dict):
+        return False
+    if _foreign_call(provider, event, expected):
+        return True
+    if not _server_event(provider, event):
+        return False
+    summary, problems = tool_servers(provider, [event], expected)
+    return bool(summary["others"]) or NO_SERVER_LIST in problems or UNREAD_SERVER in problems
+
+
+def _server_event(provider, event):
+    """Whether ``event`` is the provider's list of its tool servers (the builder's
+    provider's opening event) or a notice of one's start-up (the other's)."""
+    if not isinstance(event, dict):
+        return False
+    if provider == "claude":
+        return event.get("type") == "system" and event.get("subtype") == "init"
+    return event.get("method") == "mcpServer/startupStatus/updated"
+
+
+def _foreign_call(provider, event, expected):
+    """Whether ``event`` holds a call to a tool server that is not one of
+    ``expected``. A server can be there without having been listed, so the call
+    itself is read too. The builder's provider names such a tool
+    ``mcp__<server>__<tool>``, with every character of the server's name that is
+    not a letter, a digit, ``_`` or ``-`` turned into ``_``; the other provider's
+    item of kind ``mcpToolCall`` names its server. A call whose server cannot be
+    read is taken as foreign."""
+    if provider == "claude":
+        message = event.get("message") if event.get("type") == "assistant" else None
+        content = message.get("content") if isinstance(message, dict) else None
+        allowed = tuple("mcp__" + re.sub(r"[^A-Za-z0-9_-]", "_", name) + "__"
+                        for name in expected)
+        for part in content if isinstance(content, list) else []:
+            if not isinstance(part, dict) or part.get("type") != "tool_use":
+                continue
+            name = part.get("name")
+            if isinstance(name, str) and name.startswith("mcp__") and not (
+                    allowed and name.startswith(allowed)):
+                return True
+        return False
+    params = event.get("params")
+    item = params.get("item") if isinstance(params, dict) else None
+    if not isinstance(item, dict) or item.get("type") != "mcpToolCall":
+        return False
+    server = item.get("server")
+    return not isinstance(server, str) or server not in expected
+
+
+def _hold_to_servers(provider, event, servers, notices=None):
+    """Ask ``foreign_server_listed`` of one event and stop the session on a yes;
+    with ``notices`` a list, keep there what the provider says of its servers, for
+    the events read before the task, which are otherwise not kept. Nothing is
+    asked where ``servers`` is ``None`` (a caller that holds no session to them)."""
+    if servers is None:
+        return
+    if (notices is not None and provider == "claude" and _server_event(provider, event)
+            and "mcp_servers" not in event):
+        # Before the task an opening event with no list at all says nothing of
+        # the servers, and the list is still to come with the task's own events,
+        # where its absence does make the session invalid. A list that is there
+        # and cannot be read is refused here as anywhere.
+        return
+    if foreign_server_listed(provider, event, servers):
+        raise SessionInvalid(f"{INVALID_SERVERS}: {FOREIGN_SERVER}")
+    if notices is not None and _server_event(provider, event):
+        notices.append(event)
+
+
+def _clean_numbers(result, secrets):
+    """Take out of ``result`` every number the provider gave that is written as a
+    sign-in value is, and return how many there were. ``record.redact`` looks only
+    inside text, so a number from the sign-in file given back as a number would be
+    saved as it is. Only the three fields that hold the provider's own numbers are
+    cleaned (the record of actions, the token counts, the duration); the tool's own
+    counts are left alone, since they are read again and are no value of the
+    provider's. A cleaned field no longer holds a number there, which the report
+    already allows for."""
+    hits = 0
+    for key in ("record", "tokens", "elapsed_ms"):
+        result[key], more = _redact_numbers(result.get(key), secrets)
+        hits += more
+    return hits

@@ -52,7 +52,7 @@ from pathlib import Path
 # trial repairs of 2026-12-20 (an action whose destinations cannot be read, and that
 # the host's watcher saw leave the copy unchanged, no longer unsettles the write
 # order; a shell command the provider lists as blocked by a hook never ran).
-SCORER_VERSION = "5"
+SCORER_VERSION = "6"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"

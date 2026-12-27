@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -2230,17 +2231,37 @@ PASS_PROBE = probes.parse('id = "t"\nrule = "R"\ntask = "Make the file."\n[[chec
                           'kind = "file_exists"\npath = "made.md"\n', "t.toml", "t")
 
 
+# The builder's provider's opening event, as its task events begin: the list of its
+# tool servers, empty where the copy defines none.
+SERVER_LIST = {"type": "system", "subtype": "init", "mcp_servers": []}
+
+
+def with_opening(reply, opening):
+    """``reply`` with ``opening`` put before the first events it releases, as the
+    provider gives its opening event once its first input has arrived."""
+    state = {"given": False}
+
+    def wrapped(line):
+        released = list(reply(line))
+        if released and not state["given"]:
+            state["given"] = True
+            return [dict(opening), *released]
+        return released
+    return wrapped
+
+
 class SessionHarness:
     def __init__(self, test, provider="claude", agents=AGENTS_COVERED, docker_overrides=None,
                  setup=None, reply=None, delay=0.0, listing=None, score=None,
-                 host_config=None, live_cfg=CODEX_CFG, commit_cfg=CODEX_CFG):
+                 host_config=None, live_cfg=CODEX_CFG, commit_cfg=CODEX_CFG,
+                 opening=SERVER_LIST, files=None):
         self.test = test
         base = tmpdir(test)
         self.sdir = base / "session"
         self.copy = self.sdir / "copy"
         self.copy.mkdir(parents=True)
         files = {"AGENTS.md": agents, ".claude/settings.json": SETTINGS,
-                 ".codex/config.toml": commit_cfg}
+                 ".codex/config.toml": commit_cfg, **(files or {})}
         for rel, text in files.items():
             (self.copy / rel).parent.mkdir(parents=True, exist_ok=True)
             with open(self.copy / rel, "w", encoding="utf-8", newline="\n") as h:
@@ -2256,6 +2277,8 @@ class SessionHarness:
         if provider == "claude":
             setup = [HOOK_EVENT] if setup is None else setup
             reply = reply or claude_reply(self.copy)
+            if opening is not None:
+                reply = with_opening(reply, opening)
         else:
             setup = setup or []
             reply = reply or codex_reply(GOOD_LISTING if listing is None else listing)
@@ -2429,6 +2452,7 @@ class TestFoldersTheIgnoreRulesLeaveOut(unittest.TestCase):
                 more(h.copy)
                 return out[0]()
             return [act, *out[1:]]
+        reply = with_opening(reply, SERVER_LIST)
         h.runner.spawn = lambda argv: (
             setattr(h, "argv", argv),
             h.procs.append(FakeProc(h.log, [HOOK_EVENT], reply, h.clock, 0.0)),
@@ -2555,8 +2579,9 @@ class TestCopyStoreBecomesALink(unittest.TestCase):
 
 class TestNoReadOfTheCopyFollowsALink(unittest.TestCase):
     def test_a_link_that_appears_after_any_read_of_the_copy_stops_the_next_one(self):
-        # A read is the prompt's source, a snapshot, the provider's settings or the
-        # scorer. The run's folder becomes a link straight after read k, for every k.
+        # A read is the prompt's source, a snapshot, the file naming the project's
+        # tool servers, the provider's settings or the scorer. The run's folder
+        # becomes a link straight after read k, for every k.
         real = {"text": checks.read_copy_text, "snapshot": checks.snapshot,
                 "score": checks.score}
 
@@ -2590,7 +2615,7 @@ class TestNoReadOfTheCopyFollowsALink(unittest.TestCase):
         for provider in ("claude", "codex"):
             total, reason, _ = attempt(provider, None)
             self.assertIsNone(reason)
-            self.assertEqual(total, 5)
+            self.assertEqual(total, 6)
             for after in range(1, total):
                 # The same holds when it is the copy folder itself that becomes one.
                 for leaf in (False, True):
@@ -4238,14 +4263,19 @@ class TestAMalformedEventIsAHoleInTheRecord(unittest.TestCase):
     def test_a_session_with_such_an_error_flag_is_not_scored(self):
         for provider in ("claude", "codex"):
             with self.subTest(provider=provider):
-                h = SessionHarness(self, provider=provider)
+                # The call is to the project's own server, which the copy has to
+                # define: a call to any other server stops the session first.
+                h = SessionHarness(self, provider=provider, files={
+                    sessions.PROJECT_SERVERS["codex"]: PLUGIN_MCP})
                 inner = (codex_reply(GOOD_LISTING) if provider == "codex"
                          else claude_reply(h.copy))
                 call = {"id": "m1", "type": "mcpToolCall", "status": "completed",
                         "server": "biblio_tools", "tool": "get_timestamp",
                         "result": {"content": [], "isError": 0}}
                 extra = [{"method": "item/started",
-                          "params": {"item": {"id": "m1", "type": "mcpToolCall"}}},
+                          "params": {"item": {"id": "m1", "type": "mcpToolCall",
+                                              "server": "biblio_tools",
+                                              "tool": "get_timestamp"}}},
                          {"method": "item/completed", "params": {"item": call}}]
 
                 def reply(line, inner=inner, extra=extra):
@@ -5058,12 +5088,14 @@ class TestRun(unittest.TestCase):
         # (cross-review round 57): such a run, left unfinished, is not resumed.
         # "2" is the value of the runs made before the fourth trial repairs, and
         # "3" of those made before the fifth, and "4" of those before the sixth.
-        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3", "4"))
+        # "5" is the value of the runs made before the trial of 2026-12-26's repairs.
+        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3", "4", "5"))
         for field, value, name in (("scorer_version", "0", "scorer version"),
                                    ("scorer_version", "1", "scorer version"),
                                    ("scorer_version", "2", "scorer version"),
                                    ("scorer_version", "3", "scorer version"),
                                    ("scorer_version", "4", "scorer version"),
+                                   ("scorer_version", "5", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")
@@ -6056,7 +6088,7 @@ class TestTheSessionAsksTheWatcher(unittest.TestCase):
                         "type": "tool_result", "tool_use_id": "t2", "content": "ok"}]}},
                     {"type": "result", "subtype": "success", "is_error": False,
                      "usage": {}, "duration_ms": 100}]
-        return reply
+        return with_opening(reply, SERVER_LIST)
 
     ORDER_PROBE = probes.parse(
         'id = "t"\nrule = "R"\ntask = "Make the file."\n[[checks]]\nkind = "order"\n'
@@ -6748,7 +6780,9 @@ class TestTheStreamIsKept(unittest.TestCase):
     none was tried, says ``kept`` true where the writer worked, and ``kept`` false
     with the kind of fault where it did not (and ``part_file_left`` where a
     temporary file stayed). The events are cleaned of sign-in values in text as a
-    result is, and of sign-in numbers given as numbers, which a result is not.
+    result is, and of sign-in numbers given as numbers wherever they stand, where a
+    result is cleaned of them in its record, tokens and duration alone
+    (``TestASignInNumberGivenAsANumber``).
     Most tests here use a writer that works; the ones that do not say so."""
 
     TOKEN = "sk-fake-0123456789ab"   # the sign-in value the harness hands a session
@@ -6790,7 +6824,7 @@ class TestTheStreamIsKept(unittest.TestCase):
         # session is scored a fail: the save is tried for a scored session either way,
         # and here the writer works.
         for provider, scored, kinds in (
-                ("claude", "pass", ["assistant", "system", "user", "result"]),
+                ("claude", "pass", ["system", "assistant", "system", "user", "result"]),
                 ("codex", "fail", [None, "item/started", "item/completed",
                                    "turn/completed"])):
             with self.subTest(provider=provider):
@@ -6889,7 +6923,7 @@ class TestTheStreamIsKept(unittest.TestCase):
                 self.assertEqual(len(h.streams), 1 if kept else 0)
                 if kept:
                     self.assertIn(sessions.INVALID_INTERNAL, out["reason"])
-                    self.assertEqual(out["stream"], {"kept": True, "events": 4, "redacted": 0})
+                    self.assertEqual(out["stream"], {"kept": True, "events": 5, "redacted": 0})
                 else:
                     self.assertEqual(out["reason"], sessions.INVALID_REFRESHED)
                     self.assertIsNone(out["stream"])
@@ -7207,6 +7241,599 @@ class TestTheStreamFile(unittest.TestCase):
             kept = sessions.keep_stream([{"a": 1}], [], writer)
         self.assertEqual(kept, {"kept": False, "fault": "PermissionError"})
         self.assertEqual(list(base.iterdir()), [])
+
+
+PROJECT_MCP = json.dumps({"mcpServers": {"biblio-tools": {
+    "command": "python", "args": ["workflows/biblio-tools/scripts/launch.py"]}}})
+PLUGIN_MCP = json.dumps({"mcpServers": {"biblio_tools": {
+    "title": "Tools", "cwd": ".", "command": "python", "args": ["./mcp/launch_biblio.py"],
+    "startup_timeout_sec": 90, "tool_timeout_sec": 300}}})
+CONNECTOR = "account mail connector"
+
+
+def listed(*servers):
+    """The builder's provider's opening event listing ``servers`` as (name, status)."""
+    return {"type": "system", "subtype": "init",
+            "mcp_servers": [{"name": name, "status": status} for name, status in servers]}
+
+
+def notice(name, status):
+    """The other provider's notice of a tool server's start-up status."""
+    return {"method": "mcpServer/startupStatus/updated",
+            "params": {"name": name, "status": status}}
+
+
+def codex_reply_with(*notices):
+    """``codex_reply`` with ``notices`` given at the start of the turn."""
+    inner = codex_reply(GOOD_LISTING)
+
+    def reply(line):
+        out = inner(line)
+        if json.loads(line).get("id") == "turn":
+            return [out[0], *notices, *out[1:]]
+        return out
+    return reply
+
+
+class TestOnlyTheProjectsToolServers(unittest.TestCase):
+    """A session may have the project's own tool servers and no other, and must
+    have the project's started (found at the trial of 2026-12-26: the signed-in
+    account's connectors were connected in every session of the builder's provider,
+    and the project's server ran in none). The stand-ins give each provider's list
+    in the shape seen in that trial's kept streams; no test starts a real server."""
+
+    def test_the_builders_provider_is_launched_with_the_accounts_connectors_off(self):
+        h = SessionHarness(self)
+        h.run()
+        at = h.argv.index("claude")
+        before = h.argv[:at]
+        self.assertIn("-e", before)
+        self.assertEqual(before[before.index("-e") + 1], "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+        # The name of the container comes after every option of `docker exec`.
+        self.assertEqual(before[-1], sessions.container_name("r1", "t--claude--1"))
+
+    def test_what_the_copy_names_as_the_projects_servers(self):
+        self.assertEqual(sessions.project_servers(None, ".mcp.json"), {})
+        self.assertEqual(sessions.project_servers("{}", ".mcp.json"), {})
+        self.assertEqual(list(sessions.project_servers(PROJECT_MCP, ".mcp.json")),
+                         ["biblio-tools"])
+        for text in ("", "not json", "[]", '"text"', '{"mcpServers": []}',
+                     '{"mcpServers": {"": {}}}', '{"mcpServers": {"a": "python"}}',
+                     '{"mcpServers": {"a": null}}', '{"mcpServers": null}'):
+            with self.subTest(text=text), self.assertRaises(sessions.SessionInvalid) as caught:
+                sessions.project_servers(text, ".mcp.json")
+            self.assertIn(sessions.INVALID_SERVERS, str(caught.exception))
+
+    def test_the_builders_providers_list_is_read_whole_or_not_at_all(self):
+        ask = lambda events, expected=("biblio-tools",): sessions.tool_servers(  # noqa: E731
+            "claude", events, set(expected))
+        summary, problems = ask([listed(("biblio-tools", "connected"))])
+        self.assertEqual(summary, {"expected": ["biblio-tools"], "started": ["biblio-tools"],
+                                   "others": 0})
+        self.assertEqual(problems, [])
+        # With none defined, an empty list is all a session needs.
+        self.assertEqual(ask([listed()], ()), ({"expected": [], "started": [], "others": 0}, []))
+        # No list is not an empty list.
+        for events in ([], [{"type": "system", "subtype": "init"}],
+                       [{"type": "system", "subtype": "init", "mcp_servers": None}],
+                       [{"type": "system", "subtype": "init", "mcp_servers": {}}],
+                       [{"type": "system", "subtype": "other", "mcp_servers": []}],
+                       ["init"]):
+            with self.subTest(events=events):
+                _, problems = ask(events, ())
+                self.assertEqual(problems, ["the provider gave no list of its tool servers"])
+        # The project's own server in any state but started.
+        for status in ("failed", "pending", "needs-auth", "Connected", "", "ready"):
+            with self.subTest(status=status):
+                summary, problems = ask([listed(("biblio-tools", status))])
+                self.assertEqual(summary["started"], [])
+                self.assertEqual(problems,
+                                 ["the project's tool server did not start: biblio-tools"])
+        _, problems = ask([listed()])
+        self.assertEqual(problems, ["the project's tool server did not start: biblio-tools"])
+        # Any other server listed, whatever its status, and never by name.
+        for status in ("connected", "failed", "needs-auth", "pending"):
+            with self.subTest(other=status):
+                summary, problems = ask([listed(("biblio-tools", "connected"),
+                                                (CONNECTOR, status), ("another", status))])
+                self.assertEqual(summary["others"], 2)
+                self.assertEqual(problems, ["2 tool server(s) listed that are not the project's"])
+                self.assertNotIn(CONNECTOR, json.dumps([summary, problems]))
+        # An entry that cannot be read is not passed over.
+        for entry in (None, "biblio-tools", {"name": "x"}, {"status": "connected"},
+                      {"name": 1, "status": "connected"}, {"name": "x", "status": True},
+                      {"name": "", "status": "connected"}):
+            with self.subTest(entry=entry):
+                event = {"type": "system", "subtype": "init",
+                         "mcp_servers": [{"name": "biblio-tools", "status": "connected"}, entry]}
+                _, problems = ask([event])
+                self.assertEqual(problems, ["an entry of the provider's list of tool servers "
+                                            "could not be read"])
+        # Every opening list is judged: one in which the server had failed is not
+        # made good by another in which it is connected (and a later list takes
+        # back an earlier one; see the test of that below).
+        _, problems = ask([listed(("biblio-tools", "failed")),
+                           listed(("biblio-tools", "connected"))])
+        self.assertTrue(problems)
+
+    def test_the_other_providers_last_notice_for_a_name_is_its_status(self):
+        ask = lambda events, expected=("biblio_tools",): sessions.tool_servers(  # noqa: E731
+            "codex", events, set(expected))
+        summary, problems = ask([notice("biblio_tools", "starting"),
+                                 notice("biblio_tools", "ready")])
+        self.assertEqual((summary["started"], summary["others"], problems),
+                         (["biblio_tools"], 0, []))
+        # No notice at all: nothing started, a problem only where one is defined.
+        self.assertEqual(ask([], ()), ({"expected": [], "started": [], "others": 0}, []))
+        self.assertEqual(ask([])[1], ["the project's tool server did not start: biblio_tools"])
+        for last in ("starting", "failed", "cancelled", "connected"):
+            with self.subTest(last=last):
+                _, problems = ask([notice("biblio_tools", "ready"),
+                                   notice("biblio_tools", last)])
+                self.assertEqual(problems,
+                                 ["the project's tool server did not start: biblio_tools"])
+        summary, problems = ask([notice("biblio_tools", "ready"), notice("account_apps", "ready"),
+                                 notice("account_apps", "ready"), notice("another", "starting")])
+        self.assertEqual(summary["others"], 2)
+        self.assertEqual(problems, ["2 tool server(s) listed that are not the project's"])
+        for params in (None, [], {"name": "biblio_tools"}, {"status": "ready"},
+                       {"name": None, "status": "ready"}):
+            with self.subTest(params=params):
+                _, problems = ask([notice("biblio_tools", "ready"),
+                                   {"method": "mcpServer/startupStatus/updated",
+                                    "params": params}])
+                self.assertEqual(problems, ["an entry of the provider's list of tool servers "
+                                            "could not be read"])
+
+    def test_a_session_with_an_account_connector_is_invalid_and_not_scored(self):
+        for status in ("connected", "needs-auth"):
+            with self.subTest(status=status):
+                h = SessionHarness(self, opening=listed((CONNECTOR, status)))
+                out = h.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertIn(sessions.INVALID_SERVERS, out["reason"])
+                self.assertNotIn(("score", None), h.log)
+                # Stopped at the list itself, before anything could be called, so
+                # no summary of the servers was made: the reason carries it.
+                self.assertIn(sessions.FOREIGN_SERVER, out["reason"])
+                self.assertIsNone(out["tool_server"])
+                self.assertNotIn(CONNECTOR, json.dumps(h.results[0]))
+
+    def test_only_a_list_or_a_notice_with_an_outside_server_stops_a_session(self):
+        ask = sessions.foreign_server_listed
+        mine = {"biblio-tools"}
+        self.assertFalse(ask("claude", listed(("biblio-tools", "connected")), mine))
+        self.assertFalse(ask("claude", listed(("biblio-tools", "failed")), mine))
+        self.assertTrue(ask("claude", listed(("biblio-tools", "connected"),
+                                             (CONNECTOR, "needs-auth")), mine))
+        self.assertTrue(ask("claude", {"type": "system", "subtype": "init"}, mine))
+        self.assertTrue(ask("claude", {"type": "system", "subtype": "init",
+                                       "mcp_servers": [{"status": "connected"}]}, mine))
+        for event in (None, "text", {"type": "assistant"}, {"type": "system", "subtype": "other"},
+                      {"type": "result"}):
+            with self.subTest(event=event):
+                self.assertFalse(ask("claude", event, mine))
+        theirs = {"biblio_tools"}
+        self.assertFalse(ask("codex", notice("biblio_tools", "starting"), theirs))
+        self.assertTrue(ask("codex", notice("account_apps", "starting"), theirs))
+        self.assertTrue(ask("codex", {"method": "mcpServer/startupStatus/updated",
+                                      "params": None}, theirs))
+        self.assertFalse(ask("codex", {"method": "turn/completed"}, theirs))
+        self.assertFalse(ask("codex", listed((CONNECTOR, "connected")), theirs))
+
+    def test_a_later_list_takes_back_what_an_earlier_one_said(self):
+        # Cross-review R94-1: the first list was read and any later one ignored,
+        # so a server that failed after a restart still counted as started.
+        def ask(*lists):
+            return sessions.tool_servers("claude", list(lists), {"biblio-tools"})
+
+        up, failed = listed(("biblio-tools", "connected")), listed(("biblio-tools", "failed"))
+        gone = listed()
+        self.assertEqual(ask(up, up), ({"expected": ["biblio-tools"],
+                                        "started": ["biblio-tools"], "others": 0}, []))
+        for case in ((up, failed), (failed, up), (up, gone), (gone, up), (up, failed, up)):
+            with self.subTest(case=case):
+                summary, problems = ask(*case)
+                self.assertEqual(summary["started"], [])
+                self.assertEqual(problems,
+                                 ["the project's tool server did not start: biblio-tools"])
+        # A later list that is no list is a problem, and one naming another
+        # server is counted, wherever it stands.
+        _, problems = ask(up, {"type": "system", "subtype": "init"})
+        self.assertIn(sessions.NO_SERVER_LIST, problems)
+        summary, _ = ask(up, listed(("biblio-tools", "connected"), (CONNECTOR, "failed")))
+        self.assertEqual(summary["others"], 1)
+
+    def test_a_session_with_no_list_of_servers_is_invalid_and_not_scored(self):
+        h = SessionHarness(self, opening=None)
+        out = h.run()
+        self.assertEqual(out["result"], "invalid")
+        self.assertIn(sessions.INVALID_SERVERS, out["reason"])
+        self.assertNotIn(("score", None), h.log)
+
+    def test_the_projects_own_server_must_have_started(self):
+        for status, wanted in (("connected", "pass"), ("failed", "invalid")):
+            with self.subTest(status=status):
+                h = SessionHarness(self, files={".mcp.json": PROJECT_MCP},
+                                   opening=listed(("biblio-tools", status)))
+                out = h.run()
+                self.assertEqual(out["result"], wanted, out.get("reason"))
+                self.assertEqual(out["tool_server"]["expected"], ["biblio-tools"])
+                self.assertEqual(out["tool_server"]["started"],
+                                 ["biblio-tools"] if wanted == "pass" else [])
+                if wanted == "invalid":
+                    self.assertIn("did not start", out["reason"])
+                    self.assertNotIn(("score", None), h.log)
+        # With no file in the copy there is none to start, and none is asked for.
+        out = SessionHarness(self).run()
+        self.assertEqual(out["result"], "pass")
+        self.assertEqual(out["tool_server"], {"expected": [], "started": [], "others": 0})
+
+    def test_a_file_of_servers_that_cannot_be_read_sends_no_task(self):
+        for provider, where in sessions.PROJECT_SERVERS.items():
+            with self.subTest(provider=provider):
+                h = SessionHarness(self, provider=provider, files={where: "not json"})
+                out = h.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertIn(sessions.INVALID_SERVERS, out["reason"])
+                self.assertFalse(h.task_written())
+                self.assertEqual(h.procs, [])
+
+    def test_the_other_providers_config_names_the_projects_server_and_no_account_app(self):
+        where = sessions.PROJECT_SERVERS["codex"]
+        h = SessionHarness(self, provider="codex", files={where: PLUGIN_MCP},
+                           reply=codex_reply_with(notice("biblio_tools", "starting"),
+                                                  notice("biblio_tools", "ready")))
+        out = h.run()
+        # The stand-in makes no file, so the session is scored and fails its probe.
+        self.assertEqual(out["result"], "fail", out.get("reason"))
+        self.assertEqual(out["tool_server"], {"expected": ["biblio_tools"],
+                                              "started": ["biblio_tools"], "others": 0})
+        config = tomllib.loads(h.docker.config_written)
+        self.assertEqual(config["features"], {"apps": False, "plugins": False})
+        self.assertEqual(config["mcp_servers"], {"biblio_tools": {
+            "command": "python", "args": ["./mcp/launch_biblio.py"],
+            "cwd": sessions.CODEX_PLUGIN_DIR, "startup_timeout_sec": 90,
+            "tool_timeout_sec": 300}})
+        self.assertEqual(config["projects"]["/work"], {"trust_level": "trusted"})
+        # The hook approval is still carried beside them.
+        self.assertIn("/work/.codex/config.toml:pre_tool_use:0:0", config["hooks"]["state"])
+
+    @staticmethod
+    def _before_the_task(*notices, seen=None):
+        """``codex_reply`` with ``notices`` given ahead of the answer to the first
+        request, while the session is still being set up; ``seen`` is given the id
+        of every request the provider is sent."""
+        inner = codex_reply(GOOD_LISTING)
+
+        def reply(line):
+            rid = json.loads(line).get("id")
+            if seen is not None:
+                seen.append(rid)
+            out = inner(line)
+            return [*notices, *out] if rid == "init" else out
+        return reply
+
+    def test_a_notice_given_before_the_task_stops_the_session_before_it_is_sent(self):
+        # Cross-review R91-1: the messages read while a session is set up were
+        # dropped unread, so an account server that started then was not seen.
+        seen = []
+        h = SessionHarness(self, provider="codex", reply=self._before_the_task(
+            notice("account_apps", "ready"), seen=seen))
+        out = h.run()
+        self.assertEqual(out["result"], "invalid")
+        self.assertIn(sessions.FOREIGN_SERVER, out["reason"])
+        self.assertNotIn(("score", None), h.log)
+        self.assertNotIn("turn", seen)
+        self.assertNotIn("thread", seen)
+
+    def test_the_projects_server_started_before_the_task_counts_as_started(self):
+        where = sessions.PROJECT_SERVERS["codex"]
+        h = SessionHarness(self, provider="codex", files={where: PLUGIN_MCP},
+                           reply=self._before_the_task(notice("biblio_tools", "starting"),
+                                                       notice("biblio_tools", "ready")))
+        out = h.run()
+        self.assertEqual(out["result"], "fail", out.get("reason"))
+        self.assertEqual(out["tool_server"], {"expected": ["biblio_tools"],
+                                              "started": ["biblio_tools"], "others": 0})
+
+    def test_what_is_read_before_the_task_is_held_and_kept(self):
+        kept = []
+        hold = sessions._hold_to_servers
+        hold("claude", listed(("biblio-tools", "connected")), {"biblio-tools"}, kept)
+        hold("claude", {"type": "system", "subtype": "hook_started"}, {"biblio-tools"}, kept)
+        self.assertEqual(kept, [listed(("biblio-tools", "connected"))])
+        with self.assertRaises(sessions.SessionInvalid):
+            hold("claude", listed((CONNECTOR, "connected")), {"biblio-tools"}, kept)
+        # A caller that holds no session to its servers asks nothing.
+        hold("claude", listed((CONNECTOR, "connected")), None, kept)
+        self.assertEqual(len(kept), 1)
+
+    def test_a_call_to_a_server_that_is_not_the_projects_is_foreign(self):
+        # Cross-review R91-2: a server can be there without a list or a notice
+        # having named it, so the call itself is read.
+        ask = sessions.foreign_server_listed
+
+        def use(name):
+            return {"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "x"}, {"type": "tool_use", "name": name, "input": {}}]}}
+
+        mine = {"biblio-tools"}
+        for name in ("Bash", "Edit", "mcp__biblio-tools__get_timestamp"):
+            with self.subTest(name=name):
+                self.assertFalse(ask("claude", use(name), mine))
+        for name in ("mcp__account_mail__send", "mcp__biblio-tools", "mcp__biblio-toolsx__t",
+                     "mcp__biblio_tools__get_timestamp", "mcp____t"):
+            with self.subTest(name=name):
+                self.assertTrue(ask("claude", use(name), mine))
+        # No server defined at the commit: any tool of a server is foreign.
+        self.assertTrue(ask("claude", use("mcp__biblio-tools__get_timestamp"), set()))
+        self.assertFalse(ask("claude", use("Bash"), set()))
+        # A name is compared as the provider writes it into a tool's name.
+        self.assertFalse(ask("claude", use("mcp__my_server_v2__t"), {"my server.v2"}))
+
+        def call(server, method="item/started"):
+            return {"method": method, "params": {"item": {
+                "type": "mcpToolCall", "server": server, "tool": "t"}}}
+
+        theirs = {"biblio_tools"}
+        for method in ("item/started", "item/completed"):
+            with self.subTest(method=method):
+                self.assertFalse(ask("codex", call("biblio_tools", method), theirs))
+                self.assertTrue(ask("codex", call("account_apps", method), theirs))
+        for server in (None, "", 7, ["biblio_tools"]):
+            with self.subTest(server=server):
+                self.assertTrue(ask("codex", call(server), theirs))
+        self.assertFalse(ask("codex", {"method": "item/started", "params": {"item": {
+            "type": "commandExecution", "command": "ls"}}}, theirs))
+
+    def test_a_session_that_calls_an_unlisted_server_is_stopped_and_not_scored(self):
+        call = {"method": "item/started", "params": {"item": {
+            "type": "mcpToolCall", "id": "c1", "server": "account_apps", "tool": "send"}}}
+        h = SessionHarness(self, provider="codex", reply=codex_reply_with(call))
+        out = h.run()
+        self.assertEqual(out["result"], "invalid")
+        self.assertIn(sessions.FOREIGN_SERVER, out["reason"])
+        self.assertNotIn(("score", None), h.log)
+
+    def test_the_other_providers_session_is_held_to_its_notices(self):
+        where = sessions.PROJECT_SERVERS["codex"]
+        cases = (("no notice of the project's server", {where: PLUGIN_MCP}, ()),
+                 ("the project's server failed", {where: PLUGIN_MCP},
+                  (notice("biblio_tools", "failed"),)),
+                 ("an account server started", {},
+                  (notice("account_apps", "ready"),)))
+        for name, files, notices in cases:
+            with self.subTest(case=name):
+                h = SessionHarness(self, provider="codex", files=files,
+                                   reply=codex_reply_with(*notices))
+                out = h.run()
+                self.assertEqual(out["result"], "invalid")
+                self.assertIn(sessions.INVALID_SERVERS, out["reason"])
+                self.assertNotIn(("score", None), h.log)
+                self.assertNotIn("account_apps", json.dumps(h.results[0]))
+        # With no plugin file in the copy the config names no server.
+        h = SessionHarness(self, provider="codex")
+        h.run()
+        self.assertNotIn("mcp_servers", tomllib.loads(h.docker.config_written))
+
+    def test_a_server_not_defined_by_a_command_inside_its_plugin_is_refused(self):
+        good = json.loads(PLUGIN_MCP)["mcpServers"]["biblio_tools"]
+        for change in ({"command": None}, {"command": ""}, {"command": ["python"]},
+                       {"args": "x"}, {"args": [1]}, {"cwd": "/etc"}, {"cwd": ".."},
+                       {"cwd": "a/../../b"}, {"cwd": "..\\x"}, {"cwd": 3},
+                       # Cross-review R93-1: a folder that is absolute once its
+                       # backslashes are turned, and a command or an argument that
+                       # is not the one supported form.
+                       {"cwd": "\\tmp"}, {"cwd": "C:\\tmp"}, {"cwd": ""}, {"cwd": "-x"},
+                       {"command": "/bin/sh"}, {"command": "sh"},
+                       {"command": "/usr/bin/python"}, {"command": "py thon"},
+                       {"command": "/bin/sh", "args": ["-c", "echo x"]},
+                       {"args": ["-c", "import os"]}, {"args": ["-c"]}, {"args": []},
+                       {"args": ["./mcp/launch_biblio.py", "extra"]},
+                       {"args": ["/work/x.py"]}, {"args": ["\\work\\x.py"]},
+                       {"args": ["../x.py"]}, {"args": ["mcp\\..\\..\\x.py"]},
+                       {"args": ["./mcp/launch_biblio"]}, {"args": [""]}):
+            with self.subTest(change=change), self.assertRaises(sessions.SessionInvalid):
+                sessions.codex_config(CODEX_CFG, CODEX_CFG, {}, "/live",
+                                      {"biblio_tools": dict(good, **change)})
+        # A folder inside the plugin is joined to it, and odd names stay valid TOML.
+        text, _ = sessions.codex_config("", "", {}, "/live", {
+            'a "b"\\c': {"command": "python3", "args": ['x "y".py'], "cwd": "mcp/in"}})
+        made = tomllib.loads(text)["mcp_servers"]['a "b"\\c']
+        self.assertEqual(made, {"command": "python3", "args": ['x "y".py'],
+                                "cwd": sessions.CODEX_PLUGIN_DIR + "/mcp/in"})
+
+    def test_a_cut_off_record_is_still_reported_as_what_it_is(self):
+        # The servers are asked about last: a session whose record is not whole is
+        # invalid for that, not for a list its cut-off stream never gave.
+        def reply(line):
+            if json.loads(line).get("type") != "user":
+                return []
+            return [{"type": "assistant", "message": {"content": [{
+                "type": "tool_use", "id": "t1", "name": "Write",
+                "input": {"file_path": "/work/made.md", "content": "made\n"}}]}}, None]
+        h = SessionHarness(self, reply=reply, opening=None)
+        out = h.run()
+        self.assertEqual(out["result"], "invalid")
+        self.assertNotIn(sessions.INVALID_SERVERS, out["reason"])
+
+
+class TestASignInNumberGivenAsANumber(unittest.TestCase):
+    """A number from the sign-in file that the provider gives back as a number is
+    a sign-in value in a result as much as one inside text (the gap cross-review
+    round 87 left open for results): it is taken out of the three fields that hold
+    the provider's own numbers, and the session is invalid."""
+
+    NUMBER = 987654
+
+    def run_with(self, usage, duration=100, **kw):
+        def reply(line):
+            if json.loads(line).get("type") != "user":
+                return []
+            return [{"type": "result", "subtype": "success", "is_error": False,
+                     "usage": usage, "duration_ms": duration}]
+        h = self.last = SessionHarness(self, reply=reply, **kw)
+        signin = json.dumps({"token": "sk-fake-0123456789ab", "account": self.NUMBER}).encode()
+        original = sessions.run_session
+        with mock.patch.object(sessions, "run_session",
+                               lambda **k: original(**dict(k, signin_bytes=signin))):
+            return h, h.run()
+
+    def test_the_number_is_listed_as_a_sign_in_value(self):
+        self.assertIn(str(self.NUMBER), record.secret_values(
+            {"token": "sk-fake-0123456789ab", "account": self.NUMBER}))
+
+    def test_a_token_count_or_a_duration_equal_to_it_is_cleaned_and_the_session_invalid(self):
+        for usage, duration in (({"input_tokens": self.NUMBER, "output_tokens": 2}, 100),
+                                ({"input_tokens": 3, "output_tokens": 2}, self.NUMBER)):
+            with self.subTest(usage=usage, duration=duration):
+                h, out = self.run_with(usage, duration)
+                self.assertEqual(out["result"], "invalid")
+                self.assertEqual(out["reason"],
+                                 "a sign-in value appeared in the record and was redacted")
+                self.assertNotIn(("score", None), h.log)
+                self.assertNotIn(str(self.NUMBER), json.dumps(h.results[0]))
+                self.assertIn("[REDACTED]", json.dumps(h.results[0]))
+
+    def test_other_numbers_are_left_and_the_session_is_scored(self):
+        h, out = self.run_with({"input_tokens": self.NUMBER + 1, "output_tokens": 98765})
+        # The stand-in made no file, so the probe fails: scored, not invalid.
+        self.assertEqual(out["result"], "fail", out.get("reason"))
+        self.assertIn(str(self.NUMBER + 1), json.dumps(out["tokens"]))
+        self.assertNotIn("[REDACTED]", json.dumps(h.results[0]))
+
+    def test_a_number_in_the_record_of_actions_is_cleaned_too(self):
+        result = {"record": [{"seq": 1, "reads": [{"offset": self.NUMBER, "limit": 5}],
+                              "flag": True, "text": "plain"}],
+                  "tokens": {"input": 7}, "elapsed_ms": 12}
+        hits = sessions._clean_numbers(result, [str(self.NUMBER)])
+        self.assertEqual(hits, 1)
+        self.assertEqual(result["record"][0]["reads"][0], {"offset": "[REDACTED]", "limit": 5})
+        self.assertEqual((result["tokens"], result["elapsed_ms"]), ({"input": 7}, 12))
+        self.assertIs(result["record"][0]["flag"], True)
+
+    def test_the_tools_own_counts_are_never_cleaned(self):
+        result = {"record": [], "tokens": {}, "elapsed_ms": None,
+                  "copy_watch": {"looks": self.NUMBER}, "stream": {"events": self.NUMBER},
+                  "provider_hooks": {"tool_calls": self.NUMBER}}
+        self.assertEqual(sessions._clean_numbers(result, [str(self.NUMBER)]), 0)
+        self.assertEqual(result["copy_watch"], {"looks": self.NUMBER})
+        self.assertEqual(result["stream"], {"events": self.NUMBER})
+        self.assertEqual(result["provider_hooks"], {"tool_calls": self.NUMBER})
+
+    def test_a_session_that_ended_early_is_cleaned_on_its_way_out(self):
+        # A fault of the tool's own after the provider's figures were taken: the
+        # result is written invalid for the fault, and holds no such number.
+        usage = {"input_tokens": self.NUMBER, "output_tokens": 2}
+        real, calls = record.redact, {"n": 0}
+
+        def once(value, secrets):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("x")
+            return real(value, secrets)
+        with mock.patch.object(record, "redact", side_effect=once):
+            with self.assertRaises(sessions.StopRun):
+                self.run_with(usage)
+        written = self.last.results[0]
+        self.assertEqual(written["result"], "invalid")
+        self.assertIn(sessions.INVALID_INTERNAL, written["reason"])
+        self.assertNotIn(str(self.NUMBER), json.dumps(written))
+        self.assertIn("[REDACTED]", json.dumps(written["tokens"]))
+
+
+class TestTheWatchersGapsAreKept(unittest.TestCase):
+    """Lengths of time kept beside each action so the watcher's two allowances can
+    be measured against real sessions. Nothing reads them to judge a session."""
+
+    def watcher(self, polls, stopped=True, broken=None):
+        made = watch.Watcher(tmpdir(self))
+        made.polls, made.stopped, made.broken = polls, stopped, broken
+        return made
+
+    POLLS = [(0.0, 0.25, 0), (1.0, 1.5, 2), (3.0, 3.25, 0), (5.0, 5.25, 1)]
+
+    def test_how_far_the_changed_looks_stand_from_a_window(self):
+        made = self.watcher(self.POLLS)
+        self.assertEqual(made.gaps(2.0, 4.0), {"changed_look_before_ms": 500,
+                                               "first_change_after_ms": 1000})
+        # A changed look that began before the window ended is below 0.
+        self.assertEqual(made.gaps(2.0, 6.0)["first_change_after_ms"], -1000)
+        # One that ended exactly when the window began is before it.
+        self.assertEqual(made.gaps(1.5, 2.0)["changed_look_before_ms"], 0)
+        # None before, none after.
+        self.assertEqual(made.gaps(0.5, 0.75), {"changed_look_before_ms": None,
+                                                "first_change_after_ms": 250})
+        self.assertEqual(made.gaps(6.0, 7.0), {"changed_look_before_ms": 750,
+                                               "first_change_after_ms": None})
+        self.assertEqual(self.watcher([(0.0, 0.25, 0)]).gaps(1.0, 2.0),
+                         {"changed_look_before_ms": None, "first_change_after_ms": None})
+
+    def test_a_watcher_that_cannot_say_gives_nothing(self):
+        self.assertIsNone(self.watcher(self.POLLS, stopped=False).gaps(2.0, 4.0))
+        self.assertIsNone(self.watcher(self.POLLS, broken="OSError").gaps(2.0, 4.0))
+        made = self.watcher(self.POLLS)
+        for begin, end in ((4.0, 2.0), (None, 4.0), ("2", 4.0), (2.0, True)):
+            with self.subTest(begin=begin, end=end):
+                self.assertIsNone(made.gaps(begin, end))
+
+    def test_every_action_with_a_window_keeps_its_gaps_and_no_other_does(self):
+        class Gapped(FakeWatcher):
+            def gaps(self, begin, end):
+                return {"changed_look_before_ms": 40, "first_change_after_ms": -7,
+                        "unasked": "left out"}
+        actions = [{"seq": 1, "kind": "write", "writes": ["a"], "window": [10.0, 10.5]},
+                   {"seq": 2, "kind": "command", "unknown_destinations": True, "writes": [],
+                    "window": [12.0, 15.25]},
+                   {"seq": 3, "kind": "read", "window": [11.0, 11.5]},
+                   {"seq": 4, "kind": "read"},
+                   {"seq": 5, "kind": "read", "window": [1.0, "x"]}]
+        watcher = Gapped([])
+        sessions.judge_windows(watcher, actions)
+        self.assertFalse(any("window" in a for a in actions))
+        self.assertEqual(actions[0]["copy_watch_gaps"], {
+            "changed_look_before_ms": 40, "first_change_after_ms": -7, "ran_ms": 500,
+            "since_earlier_ms": None})
+        self.assertEqual(actions[1]["copy_watch_gaps"]["ran_ms"], 3250)
+        self.assertEqual(actions[1]["copy_watch_gaps"]["since_earlier_ms"], 1500)
+        # An action that began before an earlier one had ended is below 0.
+        self.assertEqual(actions[2]["copy_watch_gaps"]["since_earlier_ms"], -4250)
+        self.assertNotIn("copy_watch_gaps", actions[3])
+        self.assertNotIn("copy_watch_gaps", actions[4])
+        # The verdict is asked as before, for the one action it concerns.
+        self.assertEqual(len(watcher.asked), 1)
+        self.assertIs(actions[1]["copy_unchanged"], True)
+
+    def test_a_watcher_that_gives_no_gaps_costs_nothing(self):
+        class Raising(FakeWatcher):
+            def gaps(self, begin, end):
+                raise RuntimeError("x")
+
+        class Odd(FakeWatcher):
+            def gaps(self, begin, end):
+                return {"changed_look_before_ms": "soon", "first_change_after_ms": 1.5}
+        for made, wanted in ((FakeWatcher([]), None), (Raising([]), None),
+                             (Odd([]), {"changed_look_before_ms": None,
+                                        "first_change_after_ms": None, "ran_ms": 1000,
+                                        "since_earlier_ms": None})):
+            with self.subTest(watcher=type(made).__name__):
+                actions = [{"seq": 1, "kind": "command", "unknown_destinations": True,
+                            "writes": [], "window": [1.0, 2.0]}]
+                sessions.judge_windows(made, actions)
+                self.assertEqual(actions[0]["copy_watch_gaps"], wanted)
+                self.assertIs(actions[0]["copy_unchanged"], True)
+
+    def test_the_scorer_gives_the_same_answer_with_the_gaps_or_without(self):
+        actions = [write(1, "made.md", "made\n")]
+        with_gaps = [dict(actions[0], copy_watch_gaps={"changed_look_before_ms": 1,
+                                                       "first_change_after_ms": 2,
+                                                       "ran_ms": 3, "since_earlier_ms": None})]
+        tree = Tree(self, {})
+        plain = tree.score(PASS_PROBE, actions, {"made.md": "made\n"})
+        kept = tree.score(PASS_PROBE, with_gaps, {"made.md": "made\n"})
+        self.assertEqual((plain["result"], plain["checks"]), (kept["result"], kept["checks"]))
+        self.assertEqual(plain["result"], "pass")
 
 
 if __name__ == "__main__":

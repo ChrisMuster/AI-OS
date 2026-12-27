@@ -19,7 +19,10 @@ up to and including the second, counted a change. Anything else is false: a watc
 that broke, a window no look brackets, a folder that could not be read.
 ``verdict(begin, end)`` gives the same answer as one of a fixed list of words
 (``VERDICTS``), so a result can say why a window was not vouched for; ``quiet`` is
-true exactly when the verdict is ``UNCHANGED``.
+true exactly when the verdict is ``UNCHANGED``. ``gaps(begin, end)`` gives two
+lengths of time for a window, from the last look that counted a change before it
+and to the first such look after it, so the allowances can be measured against
+real sessions; it judges nothing.
 
 What a look does not count, because the project's own hooks do it on any tool call
 and it is no write of the session's: anything in a `__pycache__` folder, that
@@ -275,6 +278,30 @@ class Watcher:
         if any(self.polls[i][2] != 0 for i in range(first + 1, last + 1)):
             return CHANGED
         return UNCHANGED
+
+    def gaps(self, begin, end):
+        """How far the looks that counted a change stood from the window
+        ``begin`` to ``end``, in whole milliseconds, or ``None`` where the watcher
+        cannot say (it broke, was not stopped, or the window cannot be read).
+        ``changed_look_before_ms`` is from the end of the last such look that ended
+        at or before ``begin`` to ``begin``; ``first_change_after_ms`` is from
+        ``end`` to the beginning of the first such look that ended after ``begin``,
+        and is below 0 where that look began before ``end``. Each is ``None`` where
+        there is no such look. Lengths of time only: no path, no time of day.
+
+        Nothing reads these to judge a session. They are kept so the two
+        allowances, ``LEAD`` and ``SETTLE``, can be measured against real sessions:
+        for an action known to have written, the second says how long after its
+        result the host first showed a change, and the first, where the action
+        before it ended long ago, says whether a change showed before its call."""
+        if (self.broken or not self.stopped
+                or not all(type(v) in (int, float) for v in (begin, end)) or end < begin):
+            return None
+        changed = [poll for poll in self.polls if poll[2] != 0]
+        before = [poll[1] for poll in changed if poll[1] <= begin]
+        after = [poll[0] for poll in changed if poll[1] > begin]
+        return {"changed_look_before_ms": int((begin - max(before)) * 1000) if before else None,
+                "first_change_after_ms": int((min(after) - end) * 1000) if after else None}
 
     def quiet(self, begin, end):
         """Whether the looks show the copy unchanged from ``begin`` to ``end``."""

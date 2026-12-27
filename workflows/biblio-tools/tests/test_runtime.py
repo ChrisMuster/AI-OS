@@ -13,6 +13,10 @@ also the `ps` path used where there is no `/proc` (macOS), by pointing `_PROC` a
 folder that does not exist: against the real `ps` where one is installed, and against
 a fake `ps` everywhere, for how its answer is read.
 
+Also `runtime.venv_python` where the project has no `.venv`: the interpreter named by
+`BOOK_DRAGON_RUNTIME_PYTHON` is used only when it names a file by an absolute path,
+and a `.venv` that is there is never replaced by it.
+
 Standard library only.
 """
 
@@ -108,6 +112,71 @@ class PsFallbackTests(unittest.TestCase):
         with mock.patch.object(runtime, "_PROC", MISSING), \
                 mock.patch.object(runtime.subprocess, "run", side_effect=FileNotFoundError):
             self.assertFalse(runtime._is_zombie(os.getpid()))
+
+
+class RuntimePythonFallbackTests(unittest.TestCase):
+    """`venv_python` in a project with no `.venv`: the interpreter the environment
+    names is used only when it names a file by an absolute path, and never in place
+    of a `.venv` that is there."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        patcher = mock.patch.object(runtime, "PROJECT_ROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _named(self, value):
+        env = {} if value is None else {runtime.RUNTIME_PYTHON_ENV: value}
+        with mock.patch.dict(os.environ, env):
+            if value is None:
+                os.environ.pop(runtime.RUNTIME_PYTHON_ENV, None)
+            return runtime.venv_python()
+
+    def test_no_venv_and_nothing_named_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self._named(None)
+
+    def test_no_venv_and_a_named_interpreter_is_used(self):
+        named = str(Path(sys.executable).resolve())
+        self.assertEqual(self._named(named), Path(named))
+
+    def test_a_name_that_is_no_absolute_file_is_refused(self):
+        for value in ("", "python", "bin/python", str(self.root / "missing-python"),
+                      str(self.root)):
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                self._named(value)
+
+    def test_a_named_file_that_is_not_the_running_interpreter_is_refused(self):
+        # Cross-review R93-2: any absolute file was taken, a shell included.
+        other = self.root / "some-program"
+        other.write_bytes(b"")
+        with self.assertRaises(RuntimeError):
+            self._named(str(other))
+
+    def test_a_venv_that_is_there_is_never_replaced(self):
+        sub = ("Scripts", "python.exe") if sys.platform == "win32" else ("bin", "python")
+        own = self.root.joinpath(".venv", *sub)
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"")
+        self.assertEqual(self._named(str(Path(sys.executable).resolve())), own)
+
+    def test_a_venv_with_no_interpreter_is_reported_and_not_passed_over(self):
+        # A set-up that was interrupted: the folder is there, its interpreter is
+        # not. That is a broken runtime, and the named interpreter is not for it
+        # (cross-review R91-3).
+        named = str(Path(sys.executable).resolve())
+        for leftover in ("folder", "file"):
+            with self.subTest(leftover=leftover):
+                venv = self.root / ".venv"
+                if leftover == "folder":
+                    venv.mkdir()
+                else:
+                    venv.write_bytes(b"")
+                with self.assertRaises(RuntimeError):
+                    self._named(named)
+                shutil.rmtree(venv) if venv.is_dir() else venv.unlink()
 
 
 if __name__ == "__main__":

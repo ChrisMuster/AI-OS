@@ -24,8 +24,13 @@ ARG CODEX_VERSION=0.171.0
 ARG PROBE_UID=10001
 ARG PROBE_GID=10001
 
+# BOOK_DRAGON_RUNTIME_PYTHON names the image's own interpreter, which holds the
+# project's requirements, as the project runtime: a session's copy is made from a
+# commit and has no `.venv`, and without this the project's tool server stops at its
+# launcher (seen in every session up to the trial of 2026-12-26).
 ENV DEBIAN_FRONTEND=noninteractive \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    BOOK_DRAGON_RUNTIME_PYTHON=/usr/local/bin/python3 \
     NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
