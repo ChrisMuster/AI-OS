@@ -1,6 +1,6 @@
 # Reviews
 
-**Last modified:** 2026-12-20
+**Last modified:** 2026-12-28
 
 ## Purpose
 Store for the weekly-review flywheel. Holds the dated review files that the
@@ -44,15 +44,8 @@ writes it lives in `workflows/weekly-review/` [[workflows/weekly-review/CONTEXT]
   are thin until enough history accumulates.
 
 ## Revision History
-Earlier history archived to LOG.md on 2026-12-20.
+Earlier history archived to LOG.md on 2026-12-28.
 
-- 2026-09-01 - Recorded the 2026-W36 review landing in the store. Contents is
-  unchanged, for the same reason as the three entries above. No W35 review was
-  written, so this file absorbs that week and covers a nine-day window; that is
-  the second file in the store whose window is longer than its name implies, and
-  the two have different causes, a holiday in the first case and an unbroken run
-  of work on one item in this one. Worth recording here because the store's
-  naming convention encodes a seven-day week and twice now has not meant one.
 - 2026-09-11 - Recorded the 2026-W37 review landing in the store. Contents is
   unchanged, for the same reason given in the 2026-08-04, 2026-08-12,
   2026-08-23 and 2026-09-01 entries. Its window is ten
@@ -95,3 +88,6 @@ Earlier history archived to LOG.md on 2026-12-20.
   W50: the review was held while a long run of review rounds finished, so W51's
   window runs sixteen days. The oldest Revision History entry was archived to
   LOG.md to stay within the cap.
+- 2026-12-28 - Recorded the 2026-W52 review landing in the store. Contents remains
+  a naming convention rather than a list of personal review files. The oldest
+  Revision History entry was archived to LOG.md to stay within the cap.
