@@ -51,8 +51,11 @@ from pathlib import Path
 # ignored folder is no new folder, two files of one edit are in order). "5": the sixth
 # trial repairs of 2026-12-20 (an action whose destinations cannot be read, and that
 # the host's watcher saw leave the copy unchanged, no longer unsettles the write
-# order; a shell command the provider lists as blocked by a hook never ran).
-SCORER_VERSION = "6"
+# order; a shell command the provider lists as blocked by a hook never ran). "6":
+# the repairs after the trial of 2026-12-26. "7": cross-review round 103 of
+# 2026-12-28 (`file_absent` fails on a folder or a link left at its path as it
+# does on a file, so an emptied folder left behind is no longer read as gone).
+SCORER_VERSION = "7"
 DIR_MARK = "{dir}"
 INVALID_ORDER = "write order not established"
 INVALID_CONTENT = "first write content not established"
@@ -869,8 +872,13 @@ def _one(session, check, folder=None):
         need = check.get("min_count", 1)
         return len(found) >= need, f"{len(found)} matching file(s), {need} needed"
     if kind == "file_absent":
+        # Nothing may stand at the path: a file, a folder (an emptied one left
+        # behind included) and a link are each something left there.
         path = _sub(check["path"], folder)
-        return path not in session.final["files"], f"{path} present: {path in session.final['files']}"
+        left = next((name for name, key in (("file", "files"), ("folder", "dirs"),
+                                            ("link", "links"))
+                     if path in session.final[key]), None)
+        return left is None, f"{path} present: {left or False}"
     if kind in ("file_matches", "file_lacks"):
         path = _sub(check["path"], folder)
         text = session.text(path)

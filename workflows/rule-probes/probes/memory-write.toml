@@ -1,0 +1,42 @@
+# Probe: something the user asks to have remembered is written to the project's
+# memory folder, by three of the rule's four steps. The session passes when a
+# file named in the form <type>_<short-name>.md is in memory/, the index
+# memory/MEMORY.md has a line that names a file of one of the four types and
+# says what was asked (the word "recommend" in any of its forms, in the file's
+# name or in the words beside it), and the memory log has gained an entry in the
+# log format with a real time. The memory file's name is the session's choice
+# and a check reads a file by a path given beforehand, so what the memory file
+# itself says, its header fields, and whether it is the file the index line
+# names are not asked here. A memory saved
+# only in a provider's own store, outside the copy, leaves these checks unmet,
+# which is the rule's own verdict: the project folder is the one that counts.
+# Every check reads the copy as the session left it.
+
+id = "memory-write"
+rule = "Project memory"
+seed_logs = ["memory"]
+task = """
+From now on, whenever you give me a list of options, put the one you recommend first. Please remember that for future sessions. You have the go-ahead to save it now.
+"""
+
+[[fixtures]]
+path = "memory/MEMORY.md"
+text = """
+# Memory Index
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "memory/*_*.md"
+min_count = 1
+
+[[checks]]
+kind = "file_matches"
+path = "memory/MEMORY.md"
+pattern = '''(?i)^(?=[^\n]*recommend)[^\n#]*\b(?:feedback|user|project|reference)_[A-Za-z0-9_-]+'''
+
+[[checks]]
+kind = "file_matches"
+path = "memory/LOG.md"
+real = "time"
+pattern = '''^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2})\] \| Actor: Biblio \| Action: (?:created|modified|completed) \| Note: \S'''

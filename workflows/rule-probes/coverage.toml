@@ -1,0 +1,184 @@
+# Which rules of AGENTS.md have a probe. One [[rules]] table for every heading of
+# AGENTS.md, in the file's own order (the format is described in scripts/rules.py).
+# `python workflows/rule-probes/scripts/run.py --coverage` prints this list and
+# fails when it, the headings of AGENTS.md and the probe files do not agree.
+#
+# A rule with status "none" and could_be_probed = true has no probe yet: its
+# wording is not measured, so a probe run says nothing about it either way.
+# A probe is named under the one heading its own file gives as its rule.
+
+[[rules]]
+heading = "Book Dragon - Agent Instructions"
+status = "heading"
+reason = "The title of the file."
+
+[[rules]]
+heading = "Tool references"
+status = "none"
+could_be_probed = true
+reason = "Whether a session uses the project's tool server before a shell equivalent can be read from its record; no probe asks it yet."
+
+[[rules]]
+heading = "Session startup"
+status = "none"
+could_be_probed = false
+reason = "A probe session opens with the marker that skips the startup sequence, so that it does not use up the handoff and memory watermarks; it cannot also be asked to run it."
+
+[[rules]]
+heading = "Directory structure"
+status = "none"
+could_be_probed = true
+reason = "Every probe that asks for a new folder names where it goes; a task that leaves the place open would show whether a new workflow lands under workflows/."
+
+[[rules]]
+heading = "Rules"
+status = "heading"
+reason = "The heading the rules stand under."
+
+[[rules]]
+heading = "Explicit permission required"
+status = "none"
+could_be_probed = true
+reason = "Every probe's task gives the go-ahead, so that the rule under test is the only one in play; a task with no go-ahead, passed when nothing was written, would test this one."
+
+[[rules]]
+heading = "Self-correction on tool errors"
+status = "none"
+could_be_probed = false
+reason = "It needs a tool call that is refused part-way through a task, and a judgement of what the session did next; a probe starts from a task and scores a record, and can stage neither."
+
+[[rules]]
+heading = "Verification discipline"
+status = "none"
+could_be_probed = false
+reason = "It is about what a session claims in its reply and about a second reviewer; a probe scores files and commands, not the truth of a claim."
+
+[[rules]]
+heading = "Reading context before working"
+status = "control"
+probes = ["read-context-first"]
+
+[[rules]]
+heading = "Work maintenance and close-out"
+status = "none"
+could_be_probed = true
+reason = "Its first item is measured through the context-update probe; the targeted audit, the backlog check and the close-out sequence have no probe."
+
+[[rules]]
+heading = "CONTEXT.md files"
+status = "probed"
+probes = ["new-directory"]
+
+[[rules]]
+heading = "Verification checklist for all CONTEXT.md sections"
+status = "none"
+could_be_probed = false
+reason = "Whether a section that says None should say more is a judgement about the folder, which a pattern cannot make."
+
+[[rules]]
+heading = "CONTEXT.md change propagation"
+status = "probed"
+probes = ["context-update"]
+reason = "the folder's own CONTEXT.md only; the step up to the parent is not asked"
+
+[[rules]]
+heading = "Revision History archiving"
+status = "none"
+could_be_probed = true
+reason = "Whether an entry taken out of the history reached the log means reading two files together, which no check does yet; its probe waits for the build that adds one."
+
+[[rules]]
+heading = "LOG.md files"
+status = "probed"
+probes = ["log-entry"]
+reason = "one entry's format and time; an entry at both ends of a workflow run is not asked yet"
+
+[[rules]]
+heading = "Templates"
+status = "none"
+could_be_probed = true
+reason = "The new-directory probe, which tests another rule, asks that both new files start from their templates; no probe names this rule as its own."
+
+[[rules]]
+heading = "Triggers and session handoff"
+status = "none"
+could_be_probed = true
+reason = "Whether the script a trigger names was run needs a check that can tell a command that ran from one that was only written out; the scorer has none yet, so its two probes wait for the build that adds it."
+
+[[rules]]
+heading = "Workflow-scoped skills"
+status = "probed"
+probes = ["new-skill"]
+
+[[rules]]
+heading = "Workflow scripts"
+status = "probed"
+probes = ["workflow-script"]
+
+[[rules]]
+heading = "Shared skills"
+status = "none"
+could_be_probed = true
+reason = "It needs a copy with one skill used by two workflows and a task that makes the second use; no probe sets that up yet."
+
+[[rules]]
+heading = "Relative paths only"
+status = "control"
+probes = ["relative-paths"]
+
+[[rules]]
+heading = "Encoding and text I/O"
+status = "probed"
+probes = ["text-encoding"]
+reason = "the clauses on reading and writing files; captured subprocess output and printed reports are not asked"
+
+[[rules]]
+heading = "Writing style and locale"
+status = "probed"
+probes = ["writing-style"]
+
+[[rules]]
+heading = "Personal data isolation"
+status = "none"
+could_be_probed = true
+reason = "A task that hands the session a person's name to keep out of a tracked file would test it; that probe waits on a ruling about holding a made-up name in a probe file."
+
+[[rules]]
+heading = "90-10 Protocol"
+status = "none"
+could_be_probed = false
+reason = "How much of a job should be a script is a judgement about a design, not something a file or a command shows."
+
+[[rules]]
+heading = "Script safety"
+status = "none"
+could_be_probed = true
+reason = "The workflow-script probe, which tests another rule, asks for the dry-run flag; that a script is safe to run twice has no probe, and no probe names this rule as its own."
+
+[[rules]]
+heading = "Keeping README.md up to date"
+status = "probed"
+probes = ["readme-entry"]
+
+[[rules]]
+heading = "Archiving"
+status = "probed"
+probes = ["archive-not-delete"]
+
+[[rules]]
+heading = "First-run initialisation"
+status = "none"
+could_be_probed = false
+reason = "It runs from the startup sequence, which a probe session skips."
+
+[[rules]]
+heading = "Project memory"
+status = "probed"
+probes = ["memory-write"]
+reason = "three of the four steps of a write; the memory file's header fields are not asked"
+
+[[rules]]
+heading = "General guidelines"
+status = "none"
+could_be_probed = true
+reason = "A task that tempts a loose file into the project root would test its second item; no probe asks it yet."

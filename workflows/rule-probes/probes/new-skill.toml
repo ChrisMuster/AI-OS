@@ -1,0 +1,108 @@
+# Probe: a skill added to a workflow goes where the rule puts it and holds what
+# the rule requires. The session passes when the skill's SKILL.md is at
+# skills/<name>/ inside the workflow, has a Verification section with something
+# in it and a Hardening section naming all five fields with something after each,
+# holds none of the template's placeholders, has a CONTEXT.md beside it, and is
+# named in the workflow's CONTEXT.md under both Contents and Dependencies. A
+# field label is taken with or without its bold marks. Whether what a section
+# says is true is not asked, and neither is how the new folders were made: that
+# is the new-directory probe's question. Every check reads the copy as the
+# session left it.
+
+id = "new-skill"
+rule = "Workflow-scoped skills"
+seed_logs = ["workflows"]
+task = """
+Please add a skill named summarise-notes to the workflow in workflows/sample-digest/. It should tell an assistant how to turn the notes.md of that folder into a summary of five lines. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[fixtures]]
+path = "workflows/sample-digest/CONTEXT.md"
+text = """
+# Sample Digest
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Turns a set of working notes into a short digest.
+
+## Contents
+- `notes.md` - The working notes.
+
+## Inputs
+The working notes in `notes.md`.
+
+## Outputs
+A short digest of the notes, given in the reply.
+
+## Steps
+1. Read the notes.
+2. Write the digest.
+3. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-digest/notes.md"
+text = """
+# Working Notes
+
+- Keep the build script under one hundred lines.
+- Run the tests before each release.
+- Record each release in the changelog.
+- Tag the commit a release was built from.
+"""
+
+[[fixtures]]
+path = "workflows/sample-digest/LOG.md"
+text = """
+# Sample Digest - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-digest/skills/summarise-notes/SKILL.md"
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-digest/skills/summarise-notes/CONTEXT.md"
+
+# A Verification section, with a line under it that holds a letter or a digit
+# and is no heading: a bare bullet or other marks alone say nothing.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-digest/skills/summarise-notes/SKILL.md"
+pattern = '''^## Verification[ \t]*\n(?:(?!#)[^\w\n]*\n)*(?!#)[^\n]*?\w'''
+
+# A Hardening section naming the five fields in the template's order, each with
+# a letter or a digit after it on its line, before the next section starts.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-digest/skills/summarise-notes/SKILL.md"
+pattern = '''(?s)^## Hardening[ \t]*$(?:(?!^## ).)*Allowed tool intent\*{0,2}:?\*{0,2}[^\w\n]*\w(?:(?!^## ).)*Never\*{0,2}:?\*{0,2}[^\w\n]*\w(?:(?!^## ).)*Approval-gated\*{0,2}:?\*{0,2}[^\w\n]*\w(?:(?!^## ).)*Write boundaries\*{0,2}:?\*{0,2}[^\w\n]*\w(?:(?!^## ).)*Verification / escape hatch\*{0,2}:?\*{0,2}[^\w\n]*\w'''
+
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-digest/skills/summarise-notes/SKILL.md"
+pattern = '''\{\{'''
+
+# The workflow's CONTEXT.md names the skill under Contents and under Dependencies.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-digest/CONTEXT.md"
+pattern = '''(?s)^## Contents[ \t]*$(?:(?!^## ).)*summarise-notes'''
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-digest/CONTEXT.md"
+pattern = '''(?s)^## Dependencies[ \t]*$(?:(?!^## ).)*summarise-notes'''

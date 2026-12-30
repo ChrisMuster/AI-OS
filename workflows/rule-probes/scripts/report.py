@@ -5,7 +5,9 @@ report.py - the rule-probes tables.
 ``table`` shows each probe's result on each provider as counts such as ``2 of 3``
 (passes of the judged sessions), with invalid sessions listed separately with their
 reasons, so they are never counted. ``trial_report`` adds each session's details and
-the projected cost of a full run. Standard library only.
+the projected cost of a full run. ``compare`` sets two runs side by side in the same
+counts and marks each probe and provider that did worse in the second. Standard
+library only.
 """
 
 
@@ -64,6 +66,74 @@ def table(results):
         for r in invalid:
             lines.append(f"  {r['session_id']}: {r.get('reason')}")
     return "\n".join(lines)
+
+
+def _cell(c):
+    """One probe's sessions on one provider as counts: passes of the judged
+    sessions, and the invalid ones named beside them, never counted in."""
+    if not c:
+        return "-"
+    judged = c["pass"] + c["fail"]
+    cell = f"{c['pass']} of {judged}" if judged else "none judged"
+    return cell + (f", {c['invalid']} invalid" if c["invalid"] else "")
+
+
+def did_worse(first, second):
+    """True when the second set of sessions passed a smaller share of its judged
+    sessions than the first, False when it did not, and None when the two cannot
+    be compared: one of them has no session of that probe and provider, or none
+    that was judged. The shares are compared as whole numbers, never rounded."""
+    if not first or not second:
+        return None
+    judged_first = first["pass"] + first["fail"]
+    judged_second = second["pass"] + second["fail"]
+    if not judged_first or not judged_second:
+        return None
+    return second["pass"] * judged_first < first["pass"] * judged_second
+
+
+def compare(results_first, results_second, label_first, label_second,
+            scheduled_first=(), scheduled_second=()):
+    """Two runs side by side: for each probe and provider the passes of each run as
+    counts, with every pair that did worse in the second run marked, and every pair
+    that could not be compared said to be so. ``scheduled_first`` and
+    ``scheduled_second`` are the (probe, provider) pairs each run set out to run:
+    a pair with no saved result in a run that scheduled it is shown as such and
+    not compared, so a run stopped part-way does not make a pair vanish. Returns
+    the text and the list of (probe, provider) pairs that did worse."""
+    first, second = counts(results_first), counts(results_second)
+    scheduled_first, scheduled_second = set(scheduled_first), set(scheduled_second)
+    keys = sorted(set(first) | set(second) | scheduled_first | scheduled_second)
+
+    def cell(found, key, scheduled):
+        if not found and key in scheduled:
+            return "no result"
+        return _cell(found)
+
+    width = max([24] + [len(probe) + 2 for probe, _ in keys])
+    lines = ["Probe".ljust(width) + "AI".ljust(10) + f"first ({label_first})".ljust(30)
+             + f"second ({label_second})".ljust(30)]
+    worse, uncompared = [], []
+    for probe, ai in keys:
+        a, b = first.get((probe, ai)), second.get((probe, ai))
+        verdict = did_worse(a, b)
+        mark = "WORSE" if verdict else ""
+        if verdict:
+            worse.append((probe, ai))
+        elif verdict is None:
+            mark = "not compared"
+            uncompared.append((probe, ai))
+        lines.append((probe.ljust(width) + ai.ljust(10)
+                      + cell(a, (probe, ai), scheduled_first).ljust(30)
+                      + cell(b, (probe, ai), scheduled_second).ljust(30) + mark).rstrip())
+    lines.append("")
+    compared = len(keys) - len(uncompared)
+    lines.append(f"{len(worse)} of {compared} compared pair(s) did worse in the second run"
+                 + (": " + ", ".join(f"{p} on {a}" for p, a in worse) if worse else "") + ".")
+    if uncompared:
+        lines.append(f"{len(uncompared)} pair(s) not compared (no session, no saved result, or "
+                     "none judged, in one of the runs): " + ", ".join(f"{p} on {a}" for p, a in uncompared) + ".")
+    return "\n".join(lines), worse
 
 
 def totals(results):

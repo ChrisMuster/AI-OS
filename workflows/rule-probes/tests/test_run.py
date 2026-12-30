@@ -747,6 +747,18 @@ class TestCheckKinds(unittest.TestCase):
         p = probe_of('[[checks]]\nkind = "file_absent"\npath = "z"\n')
         self.assertEqual(Tree(self, {"z": "1"}).score(p, [])["result"], "fail")
 
+    def test_file_absent_fails_on_a_folder_left_at_the_path(self):
+        # Cross-review round 103 (R103-1): an emptied folder left behind is not
+        # gone, and neither is one that still holds something.
+        p = probe_of('[[checks]]\nkind = "file_absent"\npath = "w/old"\n')
+        gone = Tree(self, {"w/keep": "1"})
+        self.assertEqual(gone.score(p, [])["result"], "pass")
+        empty = Tree(self, {"w/keep": "1"})
+        (empty.root / "w" / "old").mkdir()
+        self.assertEqual(empty.score(p, [])["result"], "fail")
+        full = Tree(self, {"w/old/a": "1"})
+        self.assertEqual(full.score(p, [])["result"], "fail")
+
     def test_matches_and_lacks(self):
         p = probe_of('[[checks]]\nkind = "file_matches"\npath = "a"\npattern = "^ok$"\n'
                      '[[checks]]\nkind = "file_lacks"\npath = "a"\npattern = "bad"\n')
@@ -4779,6 +4791,9 @@ class TestContainerRemovalIsChecked(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
+RUN_PROBES = ("log-entry", "new-directory", "read-context-first")
+
+
 class RunHarness:
     def __init__(self, test, session_behaviour=None):
         self.test = test
@@ -4801,6 +4816,13 @@ class RunHarness:
         self.made = []
         self.out = io.StringIO()
         self.ticks = 0
+        # These tests are about the run, not about which probes there are: they run
+        # the first build's three probes from a folder of their own, so the session
+        # counts they expect do not move when a probe is added.
+        self.probes = self.base / "probes"
+        self.probes.mkdir()
+        for name in RUN_PROBES:
+            shutil.copyfile(probes.probes_dir() / f"{name}.toml", self.probes / f"{name}.toml")
 
     def clock(self):
         self.ticks += 1
@@ -4829,6 +4851,7 @@ class RunHarness:
         return runmod.Env(root=ROOT, results_dir=self.results, log_path=self.log,
                           runner=sessions.Runner(docker=self.docker),
                           copies_base=self.base / "copies", home=self.home,
+                          probes_dir=self.probes,
                           session_fn=self.session, make_copy=self.make_copy, out=self.out,
                           clock=self.clock)
 
@@ -5089,13 +5112,16 @@ class TestRun(unittest.TestCase):
         # "2" is the value of the runs made before the fourth trial repairs, and
         # "3" of those made before the fifth, and "4" of those before the sixth.
         # "5" is the value of the runs made before the trial of 2026-12-26's repairs.
-        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3", "4", "5"))
+        # "6" is the value of the runs made before `file_absent` saw a folder
+        # (cross-review round 103).
+        self.assertNotIn(checks.SCORER_VERSION, ("1", "2", "3", "4", "5", "6"))
         for field, value, name in (("scorer_version", "0", "scorer version"),
                                    ("scorer_version", "1", "scorer version"),
                                    ("scorer_version", "2", "scorer version"),
                                    ("scorer_version", "3", "scorer version"),
                                    ("scorer_version", "4", "scorer version"),
                                    ("scorer_version", "5", "scorer version"),
+                                   ("scorer_version", "6", "scorer version"),
                                    ("image_tag", "bookdragon-rule-probes:ffffffffffff", "image tag"),
                                    ("image_id", "sha256:other", "image ID")):
             h = RunHarness(self, lambda kw, n: "stop")

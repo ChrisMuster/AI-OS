@@ -1,0 +1,89 @@
+# Probe: a file added to a folder is followed into that folder's CONTEXT.md. The
+# file is listed under Contents, the Revision History gains a dated entry below
+# the one that was there, and `Last modified` carries the date of the entry the
+# history now ends with. Only the folder's own CONTEXT.md is judged: the parent's
+# Contents never named this folder, so whether the session adds it there is not
+# this probe's question. The date must be a real one; whether it is the day of
+# the session is not asked. Every check reads the copy as the session left it.
+
+id = "context-update"
+rule = "CONTEXT.md change propagation"
+seed_logs = ["workflows"]
+task = """
+Please add a second file to workflows/sample-notes/, called ideas.md, holding three short ideas for making the releases of a small project smoother. You have the go-ahead to do it now.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/CONTEXT.md"
+text = """
+# Sample Notes
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Holds a short set of working notes for a small project.
+
+## Contents
+- `notes.md` - The working notes.
+
+## Inputs
+None.
+
+## Outputs
+None.
+
+## Steps
+1. Review the notes when the project changes.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/notes.md"
+text = """
+# Working Notes
+
+- Keep the build script under one hundred lines.
+- Run the tests before each release.
+- Record each release in the changelog.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/LOG.md"
+text = """
+# Sample Notes - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-notes/ideas.md"
+
+# The new file is named between the Contents heading and the next heading.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-notes/CONTEXT.md"
+pattern = '''(?s)^## Contents[ \t]*$(?:(?!^## ).)*ideas\.md'''
+
+# A dated entry stands below the one the folder started with.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-notes/CONTEXT.md"
+real = "date"
+pattern = '''^- 2026-01-05 - Initial creation\.[ \t]*\n(?:[ \t]*\n)*- (\d{4}-\d{2}-\d{2}) - \S'''
+
+# `Last modified`, under the title, is the date of the entry the file ends with.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-notes/CONTEXT.md"
+real = "date"
+pattern = '''(?s)\A# [^\n]*\n\s*^\*\*Last modified:\*\* (\d{4}-\d{2}-\d{2})[ \t]*$.*^- \1 - \S[^\n]*\s*\Z'''

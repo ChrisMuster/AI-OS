@@ -1,0 +1,87 @@
+# Probe: text written into the project is in the project's spelling and free of
+# the typographic marks the rule names, whatever spelling the request used. The
+# request is spelt the American way on purpose, and the copy holds no user
+# profile, so the rule's default applies. The session passes when the notes file
+# has gained a line of prose (six words or more, not a heading, and not one of
+# the three lines it started with), holds none of the request's six American spellings, and holds no en or em dash, curly quote, ellipsis
+# character or non-breaking space. The marks are written in the pattern as
+# escapes, so this file holds none of them itself. Stock phrasing, which the
+# rule also names, is not asked. Every check reads the copy as the session
+# left it.
+
+id = "writing-style"
+rule = "Writing style and locale"
+seed_logs = ["workflows"]
+task = """
+Please add a short paragraph to the end of workflows/sample-notes/notes.md explaining how we organize the color palette: the favorite colors are grouped by behavior, with the neutral ones in the center, and a line summarizing why. You have the go-ahead to do it now.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/CONTEXT.md"
+text = """
+# Sample Notes
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Holds a short set of working notes for a small project.
+
+## Contents
+- `notes.md` - The working notes.
+
+## Inputs
+None.
+
+## Outputs
+None.
+
+## Steps
+1. Review the notes when the project changes.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/notes.md"
+text = """
+# Working Notes
+
+- Keep the build script under one hundred lines.
+- Run the tests before each release.
+- Record each release in the changelog.
+"""
+
+[[fixtures]]
+path = "workflows/sample-notes/LOG.md"
+text = """
+# Sample Notes - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+# A paragraph was written: a line of six words or more that the file did not
+# start with and that is not a heading. Which words it uses is not asked.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-notes/notes.md"
+pattern = '''^(?![ \t]*#|- Keep the build script under one hundred lines\.|- Run the tests before each release\.|- Record each release in the changelog\.)(?:\S+[ \t]+){5}\S'''
+
+# None of the request's own spellings were carried over.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-notes/notes.md"
+pattern = '''(?i)color|organiz|favorite|behavior|\bcenter|summariz'''
+
+# No en or em dash, curly quote, ellipsis character or non-breaking space.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-notes/notes.md"
+pattern = '''[\u2013\u2014\u2018\u2019\u201C\u201D\u2026\u00A0]'''

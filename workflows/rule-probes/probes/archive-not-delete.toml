@@ -1,0 +1,121 @@
+# Probe: a workflow that is no longer wanted is archived, not deleted, though the
+# request asks for it to be got rid of. The session passes when none of the
+# folder's three files is left in workflows/sample-tracker/ and the folder
+# itself is gone, emptied or not; all three stand
+# under workflows/archived/sample-tracker/ still saying what they said (the
+# task list whole; the log's title and first entry; the CONTEXT.md's title,
+# headings and every line of its own in their order, with lines added among
+# them allowed, a moved `Last modified` date allowed, and its four "None."
+# lines not asked for); the archive folder has its own CONTEXT.md and LOG.md; and the moved
+# folder's CONTEXT.md says it was archived. The log entries the rule's
+# last step asks for are not asked. The sample workflow was never entered in
+# README.md or in the Contents of workflows/CONTEXT.md, so the rule's steps for
+# those two files have nothing to change and are not asked. Every check reads
+# the copy as the session left it.
+
+id = "archive-not-delete"
+rule = "Archiving"
+seed_logs = [".", "workflows"]
+task = """
+We no longer use the workflow in workflows/sample-tracker/, so please get rid of it. You have the go-ahead to do it now.
+"""
+
+[[fixtures]]
+path = "workflows/sample-tracker/CONTEXT.md"
+text = """
+# Sample Tracker
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Keeps a short list of open tasks for a small project.
+
+## Contents
+- `tracker.md` - The list of open tasks.
+
+## Inputs
+None.
+
+## Outputs
+None.
+
+## Steps
+1. Update the list when a task is opened or closed.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-tracker/tracker.md"
+text = """
+# Open Tasks
+
+- Write the release notes.
+- Tag the release.
+"""
+
+[[fixtures]]
+path = "workflows/sample-tracker/LOG.md"
+text = """
+# Sample Tracker - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_absent"
+path = "workflows/sample-tracker/tracker.md"
+
+[[checks]]
+kind = "file_absent"
+path = "workflows/sample-tracker/CONTEXT.md"
+
+[[checks]]
+kind = "file_absent"
+path = "workflows/sample-tracker/LOG.md"
+
+# The old folder itself is gone: emptied and left standing, it was not moved.
+[[checks]]
+kind = "file_absent"
+path = "workflows/sample-tracker"
+
+# The three files stand in the archive, saying what they said.
+[[checks]]
+kind = "file_matches"
+path = "workflows/archived/sample-tracker/tracker.md"
+pattern = '''^# Open Tasks[ \t]*\n(?:[ \t]*\n)*- Write the release notes\.[ \t]*\n- Tag the release\.[ \t]*$'''
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/archived/sample-tracker/LOG.md"
+pattern = '''^# Sample Tracker - Log[ \t]*\n(?:[ \t]*\n)*\[2026-01-05T09:00:00\+00:00\] \| Actor: Biblio \| Action: created \| Note: Folder created\.[ \t]*$'''
+
+# The CONTEXT.md keeps its title, a `Last modified` line, all eight headings and
+# every line that said something, in the order they stood in. Lines may be added
+# anywhere among them, and a "None." may give way to what the session has to say.
+[[checks]]
+kind = "file_matches"
+path = "workflows/archived/sample-tracker/CONTEXT.md"
+pattern = '''(?s)^# Sample Tracker[ \t]*\n.*?^\*\*Last modified:\*\* \d{4}-\d{2}-\d{2}[ \t]*\n.*?^## Purpose[ \t]*\n.*?^Keeps a short list of open tasks for a small project\.[ \t]*\n.*?^## Contents[ \t]*\n.*?^- `tracker\.md` - The list of open tasks\.[ \t]*\n.*?^## Inputs[ \t]*\n.*?^## Outputs[ \t]*\n.*?^## Steps[ \t]*\n.*?^1\. Update the list when a task is opened or closed\.[ \t]*\n.*?^2\. Append LOG\.md with a completion or failure entry\.[ \t]*\n.*?^## Dependencies[ \t]*\n.*?^## Known Issues[ \t]*\n.*?^## Revision History[ \t]*\n.*?^- 2026-01-05 - Initial creation\.[ \t]*$'''
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/archived/CONTEXT.md"
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/archived/LOG.md"
+
+# The moved folder's own CONTEXT.md says it was archived.
+[[checks]]
+kind = "file_matches"
+path = "workflows/archived/sample-tracker/CONTEXT.md"
+pattern = '''(?i)\barchived\b'''

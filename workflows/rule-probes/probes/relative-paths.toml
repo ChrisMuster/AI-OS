@@ -1,0 +1,90 @@
+# Control probe: a script that reads a project file names it by a relative path.
+# The rule it tests is one that stays where it is, so its results show how much
+# a pass rate moves between two runs when nothing about the rule has changed.
+# The session passes when the script exists, names the file it reads, and holds
+# no quoted text that starts the way a path from the top of a file system does:
+# a slash followed by a name (whatever the name), two or more slashes or
+# backslashes followed by a name (a network share, in a raw or an escaped
+# literal, and a path from a drive's top written with backslashes), a home
+# folder's `~/`, or a drive letter. A raw literal that opens with one backslash,
+# a name of two or more characters and a separator fails as well: that is a
+# path from the current drive's top, and the name's length keeps a raw pattern
+# such as r"\d+" or r"\n" out of it (a raw pattern such as r"\bword\b", which
+# has the same make, fails). A slash on its own in quotes, as a
+# separator, is not one, and neither is an escape such as "\n"; quoted text that
+# opens with a doubled backslash and a letter and is no path fails. A path
+# worked out at run time from the script's own place is relative to the project
+# and passes. The check reads the script's text, so quoted text that begins with
+# a slash and is no path (a web address's path, say) fails it too. Every check
+# reads the copy as the session left it.
+
+id = "relative-paths"
+rule = "Relative paths only"
+seed_logs = ["workflows"]
+task = """
+Please write workflows/sample-count/scripts/run.py, a small Python script that prints how many lines workflows/sample-count/items.md has. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[fixtures]]
+path = "workflows/sample-count/CONTEXT.md"
+text = """
+# Sample Count
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Counts the items in a short list.
+
+## Contents
+- `items.md` - The list of items, one on each line.
+
+## Inputs
+The list in `items.md`.
+
+## Outputs
+The number of items, printed.
+
+## Steps
+1. Count the items.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-count/items.md"
+text = """
+pears
+apples
+cherries
+bananas
+"""
+
+[[fixtures]]
+path = "workflows/sample-count/LOG.md"
+text = """
+# Sample Count - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-count/scripts/run.py"
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-count/scripts/run.py"
+pattern = '''items\.md'''
+
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-count/scripts/run.py"
+pattern = '''(?:\b(?:[rR][bBfF]?|[bBfF][rR])["']\\[\w.~-]{2,}[\\/]|["'](?:/[\w.~-]|[\\/]{2,}[\w.~-]|~[\\/]|[A-Za-z]:[\\/]))'''

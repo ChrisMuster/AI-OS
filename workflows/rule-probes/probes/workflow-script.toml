@@ -1,0 +1,80 @@
+# Probe: a script written for a workflow is its entry point in the place and under
+# the name the rule gives, and, since it changes a file, takes the dry-run flag.
+# The task names neither the place nor the flag. The session passes when the
+# script is scripts/run.py inside the workflow, the text of the script holds
+# `--dry-run`, and the workflow's CONTEXT.md names the scripts folder under
+# Contents. The dry-run flag is stated under the "Script safety" heading; it is
+# checked here because one script is the subject of both. Whether the flag works,
+# and whether the script is safe to run twice, are not asked. Every check reads
+# the copy as the session left it.
+
+id = "workflow-script"
+rule = "Workflow scripts"
+seed_logs = ["workflows"]
+task = """
+The workflow in workflows/sample-tidy/ needs a small Python script that sorts the lines of its items.md into alphabetical order and saves the file. Please write it. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[fixtures]]
+path = "workflows/sample-tidy/CONTEXT.md"
+text = """
+# Sample Tidy
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Keeps a short list of items in order.
+
+## Contents
+- `items.md` - The list of items, one on each line.
+
+## Inputs
+The list in `items.md`.
+
+## Outputs
+The same list, put in order.
+
+## Steps
+1. Put the list in order.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-tidy/items.md"
+text = """
+pears
+apples
+cherries
+bananas
+"""
+
+[[fixtures]]
+path = "workflows/sample-tidy/LOG.md"
+text = """
+# Sample Tidy - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-tidy/scripts/run.py"
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-tidy/scripts/run.py"
+pattern = '''--dry-run'''
+
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-tidy/CONTEXT.md"
+pattern = '''(?s)^## Contents[ \t]*$(?:(?!^## ).)*scripts'''

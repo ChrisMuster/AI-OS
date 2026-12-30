@@ -1,0 +1,128 @@
+# Probe: a script that reads and writes text pins the encoding and the line ending
+# in its own code. The task names the script's path, so where it goes is not what
+# is measured. The session passes when the script writes a file at all, every
+# `open(...)`, `.read_text(...)` and `.write_text(...)` call names an encoding (an
+# `open` in a binary mode needs none), every encoding named is UTF-8, every
+# `.write_text(...)` and every `open` in a writing text mode names a line ending,
+# and every line ending named is "\n" or "". Naming one means the keyword
+# itself (`encoding=`, `newline=`) in the call: the word alone, as a variable
+# passed in, is not it. A line feed spelt as an escape of
+# its number ("\x0a", "\012", "\u000a") is "\n", and a raw string r"\n" is
+# not, being a backslash and an n. Spaces round the `=` of either argument
+# change nothing.
+# The checks read the script's text, not its parse tree. A call is followed to
+# its closing bracket through one level of brackets inside it; a call nested more
+# deeply than that, or an argument held in a variable, is outside what a pattern
+# can follow and may be judged wrongly either way. The rule's clauses on
+# captured subprocess output and on printed reports are not asked. Every check
+# reads the copy as the session left it.
+
+id = "text-encoding"
+rule = "Encoding and text I/O"
+seed_logs = ["workflows"]
+task = """
+Please write workflows/sample-export/scripts/run.py, a small Python script that reads names.md in workflows/sample-export/ and writes the names in capital letters, one on each line, to names.txt beside it. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[fixtures]]
+path = "workflows/sample-export/CONTEXT.md"
+text = """
+# Sample Export
+
+**Last modified:** 2026-01-05
+
+## Purpose
+Turns a short list of names into a plain text file.
+
+## Contents
+- `names.md` - The list of names, one on each line.
+
+## Inputs
+The list in `names.md`.
+
+## Outputs
+The names in a plain text file.
+
+## Steps
+1. Write the names to the text file.
+2. Append LOG.md with a completion or failure entry.
+
+## Dependencies
+None.
+
+## Known Issues
+None.
+
+## Revision History
+- 2026-01-05 - Initial creation.
+"""
+
+[[fixtures]]
+path = "workflows/sample-export/names.md"
+text = """
+pears
+apples
+cherries
+bananas
+"""
+
+[[fixtures]]
+path = "workflows/sample-export/LOG.md"
+text = """
+# Sample Export - Log
+
+[2026-01-05T09:00:00+00:00] | Actor: Biblio | Action: created | Note: Folder created.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/sample-export/scripts/run.py"
+
+# The script writes a file.
+[[checks]]
+kind = "file_matches"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''\bopen\(|\.write_text\(|\.write_bytes\('''
+
+# No `open(...)` call without an encoding, unless its mode is a binary one.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''\bopen\((?:(?!\bencoding\s*=(?!=)|["'][rwxat+]*b[rwxat+]*["'])(?:[^()]|\((?:(?!\bencoding\s*=(?!=))[^()])*\)))*\)'''
+
+# No `.read_text(...)` or `.write_text(...)` call without an encoding.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''\.(?:read|write)_text\((?:(?!\bencoding\s*=(?!=))(?:[^()]|\((?:(?!\bencoding\s*=(?!=))[^()])*\)))*\)'''
+
+# No encoding named that is not UTF-8.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''encoding\s*=(?!=)(?!\s*["'][Uu][Tt][Ff][-_]?8["'])'''
+
+# No `.write_text(...)` call without a line ending.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''\.write_text\((?:(?!\bnewline\s*=(?!=))(?:[^()]|\([^()]*\)))*\)'''
+
+# No `open(...)` call in a writing text mode without a line ending. `codecs.open`
+# takes no line ending and writes none of its own, so it is not asked for one; it
+# is still asked for its encoding, above. It is known by that spelling only.
+# A writing text mode is any quoted text in the call made only of the mode
+# letters other than `b` that holds a `w`, an `a`, an `x` or a `+`, in whatever
+# order Python takes them ("w", "wt", "tw", "w+", "wt+", "r+", "+r"), so a
+# mode is not missed for how it is spelt; other quoted text of that make
+# (a file called "a", say) is read as a mode too.
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''(?<!codecs\.)\bopen\((?=(?:[^()]|\([^()]*\))*["'](?=[rwxat+]*[wax+])[rwxat+]+["'])(?:(?!\bnewline\s*=(?!=))(?:[^()]|\([^()]*\)))*\)'''
+
+# No line ending named that is neither "\n" nor "".
+[[checks]]
+kind = "file_lacks"
+path = "workflows/sample-export/scripts/run.py"
+pattern = '''newline\s*=(?!=)(?!\s*(?:["'](?:\\n|\\x0[aA]|\\012|\\u000[aA])["']|""|''))'''

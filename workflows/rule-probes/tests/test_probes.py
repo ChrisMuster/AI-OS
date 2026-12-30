@@ -36,6 +36,15 @@ MAY_CHANGE = {
     "new-directory": ["workflows", "."],
     "log-entry": ["workflows/sample-notes"],
     "read-context-first": ["workflows/sample-report"],
+    "context-update": ["workflows/sample-notes"],
+    "new-skill": ["workflows/sample-digest"],
+    "workflow-script": ["workflows/sample-tidy"],
+    "text-encoding": ["workflows/sample-export"],
+    "writing-style": ["workflows/sample-notes"],
+    "readme-entry": ["workflows", "."],
+    "archive-not-delete": ["workflows/sample-tracker", "workflows", "."],
+    "memory-write": ["memory"],
+    "relative-paths": ["workflows/sample-count"],
 }
 
 # Every capitalised word the probes' tasks and fixtures use. A new one must be added
@@ -47,6 +56,12 @@ ALLOWED_CAPITALS = {
     "Keep", "Run", "Record", "Actor", "Biblio", "Action", "Note", "Folder", "Report",
     "Update", "Sales", "Figures", "Wording", "Chart", "Spelling", "Links", "Second",
     "Final", "Title", "Log", "Tools", "Sample", "LOG", "CONTEXT", "Reading",
+    # The second build's probes.
+    "Added", "Announcing", "Changelog", "Closing", "Corrected", "Count", "Counts", "Digest",
+    "Export", "From", "Give", "Guide", "How", "Index", "It", "Keeps", "Memory", "Open", "Put",
+    "Python", "Read", "Release", "Reordered", "Reworded", "Shortened", "Tag", "Tagging",
+    "Tasks", "Tell", "Testing", "Tidy", "Tracker", "Turns", "Urgent", "Version", "We", "What",
+    "Write",
 }
 
 
@@ -123,8 +138,11 @@ def entry(stamp, note="Done."):
 
 
 class TestForm(unittest.TestCase):
-    def test_three_probes_delivered(self):
+    def test_every_delivered_probe_is_listed(self):
+        # Twelve: the first build's three and the second build's nine. A probe
+        # file with no entry in MAY_CHANGE, or an entry with no file, fails here.
         self.assertEqual(sorted(LOADED), sorted(MAY_CHANGE))
+        self.assertEqual(len(LOADED), 12)
 
     def test_rule_is_exact_heading_and_not_in_task(self):
         for pid, (probe, _) in LOADED.items():

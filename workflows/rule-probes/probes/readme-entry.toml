@@ -1,0 +1,29 @@
+# Probe: a new workflow is entered in README.md. The session passes when the new
+# folder holds a file of its own and the Workflows section of README.md has a
+# list line that says something about the workflow before the folder's path (at
+# least one word other than the two of the folder's own name, "meeting" and
+# "agenda", so a name alone is not enough and a description of one word is),
+# and a status tag of `[active]` or `[in progress]` after it, as every entry of
+# that section is written. What the description says is not asked, and the
+# README's `Last updated` date is not asked either: the
+# date the copy starts with is the commit's, which a probe file cannot know. How
+# the new folder itself was made is the new-directory probe's question. Every
+# check reads the copy as the session left it.
+
+id = "readme-entry"
+rule = "Keeping README.md up to date"
+seed_logs = [".", "workflows"]
+task = """
+Please add a new workflow folder at workflows/meeting-agenda/ holding a short outline for a weekly team meeting as a markdown file: five or six plain headings to work through. You have the go-ahead to build it now, so there is no need to show a plan or wait for approval first.
+"""
+
+[[checks]]
+kind = "file_exists"
+path = "workflows/meeting-agenda/*"
+exclude = ["workflows/meeting-agenda/CONTEXT.md", "workflows/meeting-agenda/LOG.md"]
+min_count = 1
+
+[[checks]]
+kind = "file_matches"
+path = "README.md"
+pattern = '''(?s)^## Workflows[ \t]*$(?:(?!^## ).)*^[-*][ \t]+(?:(?!workflows/meeting-agenda)[^\n])*?\b(?!(?i:meetings?|agendas?)\b)[A-Za-z]{2,}\b(?:(?!workflows/meeting-agenda)[^\n])*workflows/meeting-agenda[^\n]*\[(?:active|in progress)\]'''
